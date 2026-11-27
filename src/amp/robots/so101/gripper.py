@@ -18,6 +18,12 @@ Menagerie model (MuJoCo 3.5.0; 4.0.1 gives the same values):
     pad gap at 45 deg      67.30 mm
 
 "Pad gap" is the smallest distance between the two jaws' pad shapes, the widest thing that fits.
+
+Only the first 40 mm of the opening is declared to AMP (STROKE_M). AMP's planner pictures two
+matching fingers that close evenly on the TCP (planning/jaw.py, LinearProfile). The SO-101's fixed
+pad is 20 mm from the TCP (frames.py), so the two pads mirror each other about the TCP only at a
+40 mm opening. Declared that way, the planner's finger boxes sit on the real fingers; declared
+with the full 111 mm swing, the planner cannot build its gripper model at all.
 """
 
 from __future__ import annotations
@@ -28,8 +34,8 @@ FINGER_JOINT = "gripper"
 
 # MEASURED
 ANGLE_CLOSED = -0.17453
-ANGLE_OPEN = 1.74533
-STROKE_M = 0.11149
+JAW_ANGLE_MAX = 1.74533
+JAW_GAP_MAX_M = 0.11149
 GAP_CLOSED_M = 0.00173
 TABLE_ANGLE = (-0.17453, -0.07854, 0.01745, 0.11345, 0.20944, 0.30543, 0.40143,
               0.49742, 0.59341, 0.68941, 0.78540, 0.88139, 0.97738, 1.07338,
@@ -38,16 +44,17 @@ TABLE_GAP_M = (0.00173, 0.00875, 0.01611, 0.02334, 0.03051, 0.03751, 0.04403,
               0.05005, 0.05602, 0.06185, 0.06730, 0.07260, 0.07773, 0.08268,
               0.08745, 0.09201, 0.09637, 0.10050, 0.10441, 0.10807, 0.11149)
 
-# DERIVED from the measurements: the reading of the empty closed jaw, 1 - GAP_CLOSED_M / STROKE_M.
-CLOSED_EMPTY = 0.9845
-
-# MEASURED limit (build step 4, frames.py): the fixed pad is 20 mm from the TCP and never moves, so
-# an object centred on the TCP fits between the pads only if it is at most 40 mm wide. The jaw
-# itself opens further (67 mm at 45 degrees, STROKE_M fully open).
-MAX_WIDTH_M = 0.040
-# PROVISIONAL: a reading below this, on a closed jaw, means something is held. Copied from the
-# margin Apple's robosuite Panda uses (0.985 empty, 0.95 held).
-HELD_BELOW = 0.9495
+# CHOSEN: the opening declared to AMP, twice the fixed pad's 20 mm distance from the TCP.
+STROKE_M = 0.040
+# DERIVED from the table: the jaw angle whose pad gap is STROKE_M. AMP's "open" (reading 0).
+ANGLE_OPEN = 0.34209
+# DERIVED: the reading of the empty closed jaw, 1 - GAP_CLOSED_M / STROKE_M.
+CLOSED_EMPTY = 0.9568
+# CHOSEN: 2 mm of clearance each side of the widest object offered to the grasp planner.
+MAX_WIDTH_M = 0.036
+# PROVISIONAL, to tune in build step 9: a reading below this, on a closed jaw, means something is
+# held. The same 0.035 margin under CLOSED_EMPTY that Apple's robosuite Panda uses.
+HELD_BELOW = 0.9218
 
 FINGER_OPEN = (ANGLE_OPEN,)
 FINGER_CLOSED = (ANGLE_CLOSED,)
@@ -56,12 +63,13 @@ _A, _G = np.array(TABLE_ANGLE), np.array(TABLE_GAP_M)
 
 
 def gap_of_angle(angle) -> np.ndarray:
-    """Pad gap (m) at a jaw angle (rad)."""
+    """Pad gap (m) at a jaw angle (rad), over the jaw's whole swing."""
     return np.interp(angle, _A, _G)
 
 
 def reading_of_angle(angle) -> np.ndarray:
-    """AMP's 0 open .. 1 closed reading of a jaw angle: 1 - gap / stroke."""
+    """AMP's 0 open .. 1 closed reading of a jaw angle: 1 - gap / stroke, 0 at ANGLE_OPEN and
+    wider."""
     return np.clip(1.0 - gap_of_angle(angle) / STROKE_M, 0.0, 1.0)
 
 

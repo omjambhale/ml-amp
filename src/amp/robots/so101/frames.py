@@ -17,8 +17,8 @@ site's position and turns the axes: TCP z = body -z (approach), TCP x = body +x 
 
 Two things follow from the gripper having one fixed finger:
 - The TCP is 12 mm off the wrist_roll axis, so rolling the wrist swings the TCP on a 12 mm circle.
-- The fixed pad is 20 mm from the TCP. The pads are centred on the TCP only at a 37 mm opening;
-  an object centred on the TCP fits only if it is at most 40 mm wide (gripper.MAX_WIDTH_M).
+- The fixed pad is 20 mm from the TCP, so the pads mirror each other about the TCP only at a
+  40 mm opening. That is the opening declared to AMP (gripper.STROKE_M).
 """
 
 from __future__ import annotations

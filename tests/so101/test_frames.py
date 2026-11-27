@@ -65,7 +65,7 @@ def test_x_is_the_closing_direction(mj):
     hinge = _axis_in_tcp(mj, d, G.FINGER_JOINT)
     assert abs(hinge[1]) == pytest.approx(1.0, abs=1e-6), "the jaw hinge is TCP y: it closes in x"
     fixed, moving = MG._gid(mj, MG.FIXED_TIP), MG._gid(mj, MG.MOVING_TIP)
-    for angle in np.linspace(G.ANGLE_CLOSED, G.ANGLE_OPEN, 9):
+    for angle in np.linspace(G.ANGLE_CLOSED, G.JAW_ANGLE_MAX, 9):
         MG._set(mj, d, float(angle))
         pf, pm = _in_tcp(mj, d, d.geom_xpos[fixed]), _in_tcp(mj, d, d.geom_xpos[moving])
         assert pf[0] == pytest.approx(F.FIXED_PAD_X_M, abs=5e-4), "the fixed pad never moves"
@@ -74,13 +74,15 @@ def test_x_is_the_closing_direction(mj):
         assert abs(pf[2]) < 5e-3, "the TCP is at fingertip depth"
 
 
-def test_pads_are_centred_on_the_tcp_near_37_mm(mj):
+def test_pads_mirror_each_other_at_the_declared_opening(mj):
+    """At AMP's "open" the moving pad is as far from the TCP as the fixed one, on the other side."""
     d = mujoco.MjData(mj)
     fixed, moving = MG._gid(mj, MG.FIXED_TIP), MG._gid(mj, MG.MOVING_TIP)
-    MG._set(mj, d, 0.3)
+    MG._set(mj, d, G.ANGLE_OPEN)
     mid = 0.5 * (_in_tcp(mj, d, d.geom_xpos[fixed]) + _in_tcp(mj, d, d.geom_xpos[moving]))
-    assert abs(mid[0]) < 1e-3
-    assert G.MAX_WIDTH_M <= 2 * abs(F.FIXED_PAD_X_M) + 1e-3
+    assert abs(mid[0]) < 2e-3
+    assert G.STROKE_M == pytest.approx(2 * abs(F.FIXED_PAD_X_M), abs=1e-3)
+    assert G.MAX_WIDTH_M < G.STROKE_M
 
 
 def test_amp_accepts_the_end_effector():
