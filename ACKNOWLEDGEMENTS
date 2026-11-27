@@ -2,7 +2,8 @@ Acknowledgements
 Portions of this AMP Software may utilize the following copyrighted
 material, the use of which is hereby acknowledged.
 
-The benchmarks and simulators AMP runs on (RoboLab, CaP-X and the simulators it fetches, RoboDojo)
+The benchmarks, simulators and robot models AMP runs on (RoboLab, CaP-X and the simulators it
+fetches, RoboDojo, MuJoCo Menagerie's SO-101 model)
 are not part of this repository; users install them under their own licences.
 
 _____________________
@@ -376,3 +377,15 @@ Stanford Vision and Learning Lab (BEHAVIOR-1K)
 
 	The BEHAVIOR Data Bundle is licensed under the BEHAVIOR Data Bundle EULA: non-commercial academic
 	research only, no redistribution and no extraction.
+
+The Robot Studio and Google DeepMind (SO-101 model, MuJoCo Menagerie)
+	AMP's SO-101 support runs MuJoCo Menagerie's robotstudio_so101 model
+	(https://github.com/google-deepmind/mujoco_menagerie, commit
+	eea4c7431b63da8278b0ff31638e0b0e941cec0e), which is derived from The Robot Studio's SO-101
+	description (https://github.com/TheRobotStudio/SO-ARM100). The model is not part of this
+	repository; the user fetches it (make menagerie). src/amp/robots/so101 restates, as numbers,
+	values read or measured from that model: joint names and limits, the gripper frame's position
+	and the jaw's opening.
+
+	The model is licensed under the Apache License, Version 2.0 (text above, under "NVIDIA
+	CORPORATION & AFFILIATES (RoboLab)").
