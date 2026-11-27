@@ -24,22 +24,14 @@ from amp.robots.so101 import gripper as G
 from amp.robots.so101 import model as M
 from amp.robots.so101.adapter import _Mp4, _quat_wxyz, video_path
 
+from amp.benchmarks.so101 import BANANA_IN_BOWL, EPISODE_LENGTH_S  # noqa: E402
+from amp.benchmarks.so101 import ISAAC_EMBODIMENT as EMBODIMENT  # noqa: E402
+from amp.benchmarks.so101 import ISAAC_EPISODES as EPISODES  # noqa: E402
+from amp.benchmarks.so101 import ISAAC_TASK_SET as TASK_SET  # noqa: E402,F401
+from amp.benchmarks.so101 import ISAAC_TASKS as TASKS  # noqa: E402
+
 ROBOLAB_TASK = "BananaInBowlTask"
-BANANA_IN_BOWL = "banana_in_bowl"
-TASK_SET = "so101_isaac"
-EMBODIMENT = "so101_isaac"
-EPISODES = 1                 # RoboLab's benchmark task has one fixed layout
-EPISODE_LENGTH_S = 120.0     # like the MuJoCo tasks; RoboLab's own 20 s is too short for this arm
 SETTLE_S = 1.0
-INSTRUCTION = "Pick up the banana and place it in the bowl"
-TASKS = {
-    BANANA_IN_BOWL: {
-        "name": BANANA_IN_BOWL,
-        "instruction": INSTRUCTION,
-        "attributes": [TASK_SET],
-        "episode_length_s": EPISODE_LENGTH_S,
-    },
-}
 VIDEO_VIEWS = (("", E.SCENE_CAMERA), ("wrist", E.WRIST_CAMERA))
 
 

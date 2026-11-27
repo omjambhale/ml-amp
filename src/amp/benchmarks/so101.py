@@ -1,4 +1,5 @@
-"""SO-101: "so101-basic", the SO-101 arm's tabletop tasks in MuJoCo (docs/so101.md).
+"""SO-101: "so101-basic", the SO-101 arm's tabletop tasks in MuJoCo (docs/so101.md), and
+"so101-isaac", the SO-101 in RoboLab's BananaInBowl on Isaac Sim (docs/so101.md, section 6).
 
 Standard library only: the launcher imports this module, and MuJoCo lives in the simulator's own
 Python, not the launcher's.
@@ -49,69 +50,103 @@ SUCCESS = {
     CUBE_IN_BOWL: f"cube resting in the bowl, gripper open and clear, for {BOWL_HOLD_S} s",
 }
 
-BENCHMARK = Benchmark(name="so101", task_sets=(TASK_SET,), default_corpus=CORPUS,
-                      embodiments={TASK_SET: EMBODIMENT})
+# The SO-101 in RoboLab's BananaInBowl scene on Isaac Sim (amp.robots.so101.isaac). One fixed
+# layout, RoboLab's own success check (object_in_container: inside, touching the bowl, gripper off).
+ISAAC_TASK_SET = "so101_isaac"
+ISAAC_EMBODIMENT = "so101_isaac"
+ISAAC_CORPUS = "so101-isaac"
+ISAAC_EPISODES = 1
+BANANA_IN_BOWL = "banana_in_bowl"
+ISAAC_TASKS = {
+    BANANA_IN_BOWL: {
+        "name": BANANA_IN_BOWL,
+        "instruction": "Pick up the banana and place it in the bowl",   # RoboLab's own text
+        "attributes": [ISAAC_TASK_SET],
+        "episode_length_s": EPISODE_LENGTH_S,
+    },
+}
+ISAAC_SUCCESS = {BANANA_IN_BOWL: "RoboLab's object_in_container: the banana in the bowl, touching "
+                                 "it, the gripper off it"}
+# Kit starts in about a minute here, its first start on a machine compiles shaders for longer.
+LOAD_TIMEOUT_S = {ISAAC_TASK_SET: 900.0}
+
+# corpus -> (task set, tasks, success, episodes available, default episodes, embodiment, simulator)
+_CORPORA = {
+    CORPUS: (TASK_SET, TASKS, SUCCESS, EPISODES, DEFAULT_EPISODES, EMBODIMENT, "MuJoCo"),
+    ISAAC_CORPUS: (ISAAC_TASK_SET, ISAAC_TASKS, ISAAC_SUCCESS, ISAAC_EPISODES, ISAAC_EPISODES,
+                   ISAAC_EMBODIMENT, "Isaac Sim (RoboLab)"),
+}
+
+BENCHMARK = Benchmark(name="so101", task_sets=(TASK_SET, ISAAC_TASK_SET), default_corpus=CORPUS,
+                      embodiments={TASK_SET: EMBODIMENT, ISAAC_TASK_SET: ISAAC_EMBODIMENT})
 
 
 def known_corpora() -> list[str]:
-    return [CORPUS]
+    return list(_CORPORA)
 
 
 def corpus_names() -> list[str]:
-    return [CORPUS]
+    return list(_CORPORA)
 
 
 def _check(name: str) -> None:
-    if name != CORPUS:
+    if name not in _CORPORA:
         raise UnknownCorpus(name, known_corpora())
 
 
-def catalog_tasks() -> list[dict]:
-    """Every task, as the backend declares it at /sim/catalog."""
-    return [dict(t) for t in TASKS.values()]
+def catalog_tasks(name: str = CORPUS) -> list[dict]:
+    """Every task of a corpus, as the backend declares it at /sim/catalog."""
+    _check(name)
+    return [dict(t) for t in _CORPORA[name][1].values()]
 
 
 def task_set_of(name: str) -> str:
-    return TASK_SET
+    """The task set of a task (by task name)."""
+    return ISAAC_TASK_SET if name in ISAAC_TASKS else TASK_SET
 
 
 def corpus_tasks(name: str) -> list[str]:
     _check(name)
-    return list(TASKS)
+    return list(_CORPORA[name][1])
 
 
 def _select(name: str, tasks: tuple[str, ...] | None) -> list[str]:
     _check(name)
+    known = _CORPORA[name][1]
     if tasks is None:
-        return list(TASKS)
+        return list(known)
     if not tasks:
         raise CorpusError("tasks, when given, must name at least one task")
-    unknown = sorted(set(tasks) - set(TASKS))
+    unknown = sorted(set(tasks) - set(known))
     if unknown:
         raise CorpusError(f"tasks not in {name}: {unknown}")
-    return [t for t in TASKS if t in set(tasks)]
+    return [t for t in known if t in set(tasks)]
 
 
-def _episodes(episodes: int | None) -> int:
-    n = DEFAULT_EPISODES if episodes is None else int(episodes)
-    if not 1 <= n <= EPISODES:
-        raise CorpusError(f"episodes must be 1-{EPISODES}, got {n}")
+def _episodes(episodes: int | None, name: str = CORPUS) -> int:
+    top, default = _CORPORA[name][3], _CORPORA[name][4]
+    n = default if episodes is None else int(episodes)
+    if not 1 <= n <= top:
+        raise CorpusError(f"episodes must be 1-{top}, got {n}")
     return n
 
 
 def expand(name: str, episodes: int | None = None,
            tasks: tuple[str, ...] | None = None) -> list[Unit]:
     """The corpus's units: the first `episodes` seeded episodes of each task."""
-    n = _episodes(episodes)
-    return [Unit(t, k, TASK_SET, EST_S) for t in _select(name, tasks) for k in range(n)]
+    listed = _select(name, tasks)
+    n = _episodes(episodes, name)
+    return [Unit(t, k, _CORPORA[name][0], EST_S) for t in listed for k in range(n)]
 
 
 def corpus_meta(name: str, episodes: int | None = None,
                 tasks: tuple[str, ...] | None = None) -> dict:
     """What a run of the corpus depends on."""
-    listed, n = _select(name, tasks), _episodes(episodes)
-    return {"name": name, "task_set": TASK_SET, "tasks": len(listed), "episodes_per_task": n,
-            "all_tasks": len(listed) == len(TASKS), "units": len(listed) * n,
-            "embodiment": EMBODIMENT, "control_dt": CONTROL_DT,
-            "episode_length_s": EPISODE_LENGTH_S, "simulator": "MuJoCo",
-            "success": "; ".join(SUCCESS[t] for t in listed)}
+    listed = _select(name, tasks)
+    n = _episodes(episodes, name)
+    task_set, known, success, _, _, embodiment, simulator = _CORPORA[name]
+    return {"name": name, "task_set": task_set, "tasks": len(listed), "episodes_per_task": n,
+            "all_tasks": len(listed) == len(known), "units": len(listed) * n,
+            "embodiment": embodiment, "control_dt": CONTROL_DT,
+            "episode_length_s": EPISODE_LENGTH_S, "simulator": simulator,
+            "success": "; ".join(success[t] for t in listed)}

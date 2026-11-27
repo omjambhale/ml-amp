@@ -28,62 +28,11 @@ from amp.robots.base import SRC_DIR
 sys.path.insert(0, str(SRC_DIR / "amp" / "harnesses" / "_sdk_amp1_basic"))
 from robolab_harness.client import Episode  # noqa: E402
 
+from amp.robots.so101.isaac.scripted import FIT_M, STROKE_M, banana_grasp, solve  # noqa: E402
+
 HARNESS = "amp1_basic"
 TASK = "banana_in_bowl"
 UP_S = 900.0          # Kit's first start compiles shaders
-STROKE_M = 0.040      # amp.robots.so101.gripper.STROKE_M, without importing mujoco here
-FIT_M = 0.034         # the widest banana section the planner is offered (36 mm less a margin)
-TABLE_Z = -0.08       # the tabletop in the robot's frame: the base stands on an 80 mm riser
-
-
-def top_down_quat(yaw: float) -> list[float]:
-    """wxyz of a gripper pointing straight down; its closing axis (EE x) points along yaw."""
-    return [0.0, math.cos(yaw / 2), math.sin(yaw / 2), 0.0]
-
-
-SHOULDER_M = 0.045    # the banana's middle ~90 mm is 36-38 mm wide (docs/so101.md, section 6): too tight
-
-
-def banana_grasp(P: np.ndarray, fit_m: float = FIT_M,
-                 min_off_m: float = SHOULDER_M) -> tuple[float, float, float, float]:
-    """(x, y, yaw, width) of the narrow-enough section nearest the banana's middle, but at least
-    min_off_m from it: one camera sees only part of each section, so the seen width runs low, and
-    the measured mesh (docs/so101.md, section 6) is 33-35 mm only on the shoulders.
-
-    The banana's long axis is its points' main direction in xy; sections are 1 cm slices across
-    it, and the closing axis lies across the banana."""
-    xy = P[:, :2]
-    c = xy.mean(0)
-    u = np.linalg.svd(xy - c, full_matrices=False)[2][0]
-    n = np.array([-u[1], u[0]])
-    s, t = (xy - c) @ u, (xy - c) @ n
-    best = None
-    for a in np.arange(s.min() + 0.01, s.max() - 0.01, 0.005):
-        m = np.abs(s - a) < 0.005
-        if m.sum() < 20:
-            continue
-        w = float(np.ptp(t[m]))
-        mid = float(0.5 * (t[m].min() + t[m].max()))
-        if abs(a) >= min_off_m and w <= fit_m and (best is None or abs(a) < abs(best[0])):
-            best = (a, mid, w)
-    if best is None:
-        raise AssertionError("no banana section narrow enough for the 40 mm stroke")
-    a, mid, w = best
-    p0 = c + a * u + mid * n
-    # The banana is curved: across its shoulder its own direction is ~30-40 deg off the whole
-    # banana's axis, and a jaw closing that far off square meets a ~41 mm diagonal. Square up to
-    # the points within 25 mm of the section instead.
-    local = xy[np.linalg.norm(xy - p0, axis=1) < 0.025]
-    if len(local) >= 20:
-        ul = np.linalg.svd(local - local.mean(0), full_matrices=False)[2][0]
-        n = np.array([-ul[1], ul[0]])
-        t = (local - p0) @ n
-        sec = local[np.abs((local - p0) @ ul) < 0.005]
-        if len(sec) >= 5:
-            ts = (sec - p0) @ n
-            w = float(np.ptp(ts))
-            p0 = p0 + 0.5 * (ts.min() + ts.max()) * n
-    return float(p0[0]), float(p0[1]), math.atan2(n[1], n[0]), w
 
 
 def test_banana_grasp_squares_up_to_a_curved_banana():
@@ -187,60 +136,13 @@ def test_agent_sdk_puts_the_banana_in_the_bowl(stack):
     assert len(obs["robot"]["q"]) == 5 and set(obs["cameras"]) == {"front", "wrist_cam"}
     assert obs["robot"]["gripper_gap_m"] == pytest.approx(STROKE_M, abs=3e-3), "open at reset"
 
-    cloud = ep.cloud()
-    xyz, rgb = np.asarray(cloud.xyz), np.asarray(cloud.rgb).astype(float)
-    # MEASURED in this scene's cloud: banana ~(209, 187, 33), bowl ~(105, 25, 25), oak table
-    # ~(205, 169, 115). Only points standing on the table, not the room behind it.
-    on_table = (xyz[:, 2] > TABLE_Z + 0.004) & (xyz[:, 2] < TABLE_Z + 0.12)
-    yellow = on_table & (rgb[:, 0] > 150) & (rgb[:, 1] > 130) & (rgb[:, 2] < 80)
-    red = on_table & (rgb[:, 0] > 70) & (rgb[:, 0] > 2.5 * rgb[:, 1]) & (rgb[:, 0] > 2.5 * rgb[:, 2])
-    np.save(logs / "cloud_xyz.npy", xyz)
-    np.save(logs / "cloud_rgb.npy", rgb)
-    assert yellow.sum() > 100, f"the banana shows up yellow ({yellow.sum()} points)"
-    assert red.sum() > 200, f"the bowl shows up red ({red.sum()} points)"
-    B, Q = xyz[yellow], xyz[red]
-    x, y, yaw, width = banana_grasp(B)
-    top = float(np.percentile(B[:, 2], 98))
-    zc = max(TABLE_Z + 0.012, top - 0.018)               # the TCP at the banana's mid-height
-    bx, by = float(np.median(Q[:, 0])), float(np.median(Q[:, 1]))
-    rim = float(np.percentile(Q[:, 2], 99))
-    print(f"\nbanana grasp at ({x:.3f}, {y:.3f}) width {width * 1e3:.1f} mm, top {top:.3f}; "
-          f"bowl at ({bx:.3f}, {by:.3f}) rim {rim:.3f}")
-
-    def reach(px, py, pz, yaws):
-        for a in yaws:
-            if ep.ik([px, py, pz, *top_down_quat(a)])["reachable"]:
-                return a
-        raise AssertionError(f"the server's IK reaches no straight-down pose at {px, py, pz}")
-
     def snap(tag):   # front and wrist images into the test's folder, to see what went wrong
         from PIL import Image
         for cam in ("front", "wrist_cam"):
             Image.fromarray(np.asarray(ep.rgb(cam), dtype=np.uint8)).save(logs / f"{tag}_{cam}.png")
 
-    up = max(zc + 0.08, rim + 0.06)
-    grasp = next(a for a in (yaw, yaw + math.pi)
-                 if ep.ik([x, y, up, *top_down_quat(a)])["reachable"]
-                 and ep.ik([x, y, zc, *top_down_quat(a)])["reachable"])
-    ep.move_to([x, y, up, *top_down_quat(grasp)], 6.0)
-    snap("1_above")
-    ep.move_to([x, y, zc, *top_down_quat(grasp)], 3.0)
-    snap("2_down")
-    print(f"TCP asked ({x:.3f}, {y:.3f}, {zc:.3f}) yaw {math.degrees(grasp):.0f} deg; fk {ep.fk()}")
-    ep.gripper(True, 1.5)
-    snap("3_closed")
-    held = ep.observe()["robot"]["gripper_gap_m"]
-    assert 0.015 < held < 0.037, f"the jaw stopped on the banana (gap {held * 1e3:.1f} mm)"
-    ep.move_to([x, y, up, *top_down_quat(grasp)], 4.0)
-    over = reach(bx, by, up, [grasp + k * math.pi / 6 for k in range(12)])
-    ep.move_to([bx, by, up, *top_down_quat(over)], 6.0)
-    ep.move_to([bx, by, rim + 0.03, *top_down_quat(over)], 3.0)
-    ep.gripper(False, 1.5)
-    try:
-        ep.move_to([bx, by, rim + 0.10, *top_down_quat(over)], 4.0)
-        ep.hold(2.0)
-    except Exception as e:  # noqa: BLE001
-        assert "over" in str(e), e   # the episode ends, on success, during the retreat or the hold
+    p = solve(ep, snap=snap)
+    assert 0.015 < p["held_gap_m"] < 0.037, "the jaw stopped on the banana"
 
     done = _wait("the result", lambda: (get_state(url) or {}).get("result"), procs, logs, 120)
     rows = _wait("the saved record",

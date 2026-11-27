@@ -1,7 +1,9 @@
-"""amp eval so101: the SO-101 arm's MuJoCo tasks on local GPUs.
+"""amp eval so101: the SO-101 arm's tasks on local GPUs, in MuJoCo or in RoboLab's Isaac Sim.
 
     amp eval so101 --harness amp1_basic --model opus-5.5 --episodes 5 \\
         --gpus auto --output runs/<name>
+    amp eval so101 --corpus so101-isaac --harness amp1_basic --model opus-5.5 --episodes 1 \\
+        --gpus auto --output runs/<name>            # BananaInBowl in Isaac Sim
 
 One gateway is shared; each GPU hosts a few slots, each a robot server and one SO-101 simulator
 process (python -m amp.robots.so101) rendering with EGL. Rerunning with the same --output skips
@@ -27,6 +29,12 @@ from .study import Study, StudyError
 BENCHMARK = "so101"
 PROG = "amp eval so101"
 GPU_MODE = "egl"
+# The Isaac Sim corpus renders with Kit on CUDA, one slot per GPU, as CaP-Gym's BEHAVIOR does.
+GPU_MODES = {"so101": "egl", "so101_isaac": "cuda"}
+
+
+def gpu_mode_of(task_set: str | None) -> str:
+    return GPU_MODES.get(task_set or "so101", GPU_MODE)
 
 
 def log(msg: str) -> None:
@@ -39,7 +47,7 @@ class So101Slot(CapgymSlot):
     client_label = "the SO-101 simulator"
 
     def gpu_mode(self, task_set: str | None = None) -> str:
-        return GPU_MODE
+        return gpu_mode_of(task_set or self.task_set)
 
 
 @dataclass
@@ -62,7 +70,11 @@ class So101Launcher(Launcher):
         return argv
 
 
-def make_backend(a: argparse.Namespace):
+def make_backend(a: argparse.Namespace, task_set: str = "so101"):
+    if gpu_mode_of(task_set) == "cuda":
+        from amp.robots.so101.isaac.backend import IsaacSo101Backend
+
+        return IsaacSo101Backend(python=a.robolab_python, menagerie_root=a.menagerie_root)
     from amp.robots.so101.backend import So101Backend
 
     return So101Backend(python=a.so101_python, menagerie_root=a.menagerie_root, seed=a.seed)
@@ -103,6 +115,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--menagerie-root", default=None,
                     help="the MuJoCo Menagerie checkout (default $AMP_MENAGERIE_ROOT, else "
                          "external/mujoco_menagerie)")
+    ap.add_argument("--robolab-python", default=None,
+                    help="RoboLab's Python, for the so101-isaac corpus (default $AMP_ROBOLAB_PYTHON)")
     ap.add_argument("--max-retries", type=int, default=None,
                     help="re-runs of a unit that ended infra_error (default 2)")
     return ap
@@ -132,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
         units = study.units
     except (KeyError, ValueError, StudyError) as e:
         ap.error(str(e).strip("'\""))
-    backend = make_backend(a)
+    mode = gpu_mode_of(study.task_set)
+    backend = make_backend(a, study.task_set)
     problems = backend.problems()
     if problems:
         ap.error("; ".join(problems))
@@ -140,15 +155,17 @@ def main(argv: list[str] | None = None) -> int:
         chosen, refused = gpus.select(a.gpus, gpus.query(), warn=log)
         for g, why in refused:
             log(f"refused {g.describe()}: {why}")
-        per_gpu = slots_per_gpu(a.slots_per_gpu, GPU_MODE, warn=log)
+        per_gpu = slots_per_gpu(a.slots_per_gpu, mode, warn=log)
     except gpus.GpuError as e:
         ap.error(str(e))
-    try:
-        devices, how = egl_map(chosen, backend.python_for(study.task_set))
-    except egl.EglError as e:
-        ap.error(str(e))
-    log(f"EGL devices ({how}): " + ", ".join(f"GPU {g.index} -> {devices[g.uuid]}"
-                                             for g in chosen))
+    devices: dict[str, int] = {}
+    if mode == "egl":
+        try:
+            devices, how = egl_map(chosen, backend.python_for(study.task_set))
+        except egl.EglError as e:
+            ap.error(str(e))
+        log(f"EGL devices ({how}): " + ", ".join(f"GPU {g.index} -> {devices[g.uuid]}"
+                                                 for g in chosen))
     n_units = len(units) * len(study.arms)
     log(f"{len(study.arms)} harness configurations x {len(units)} units ({study.corpus}) on "
         f"{len(chosen)} GPUs x {per_gpu} slots: {n_units} units")
