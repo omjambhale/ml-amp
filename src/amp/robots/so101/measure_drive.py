@@ -1,81 +1,80 @@
-"""Measure how the SO-101's position motors follow a target in MuJoCo.
+"""Measure how the SO-101 follows joint targets through the adapter, one control step at a time.
 
     python -m amp.robots.so101.measure_drive
 
 AMP's executor models each joint as a first-order lag: after one control step of control_dt, the
-joint has covered the fraction 1 - exp(-control_dt / tau) of a target change. This script steps
-each arm joint's target by STEP_RAD from the home pose and reports that fraction and tau, plus the
-fastest speed each joint reaches on a large step (a bound for qd_max).
+joint has covered the fraction 1 - exp(-control_dt / tau) of a target change (DriveSpec.tau_s).
+This script sends targets through So101Adapter.apply, the way AMP does, and reports:
+
+- fraction: how much of a small target step a joint has covered after one control step;
+- raw_fraction: the same without the adapter's ramp (the bare Menagerie motor), for comparison;
+- lag at speed: how far a joint trails a target moving steadily at a given speed.
 """
 
 from __future__ import annotations
 
 import json
-import math
 
 import mujoco
 import numpy as np
 
-from amp.robots.so101 import model as M
+from amp.robots.so101 import embodiment as E
+from amp.robots.so101 import gripper as G
+from amp.robots.so101.adapter import LIFT_CUBE, So101Adapter
 
 STEP_RAD = 0.05
-BIG_STEP_RAD = 0.8
-SETTLE_S = 2.0
+SPEEDS_RAD_S = (0.5, 1.0, 2.0)
+RUN_STEPS = 8
 
 
-def _hold(m, d, target: np.ndarray, seconds: float) -> None:
-    d.ctrl[:len(target)] = target
-    for _ in range(int(round(seconds / m.opt.timestep))):
-        mujoco.mj_step(m, d)
+def _fresh() -> So101Adapter:
+    a = So101Adapter(render=False)
+    a.load(LIFT_CUBE)
+    a.reset(0)
+    return a
 
 
-def _state(m, home, gripper_angle: float):
-    d = mujoco.MjData(m)
-    adr = [int(m.joint(j).qposadr[0]) for j in M.ARM_JOINTS]
-    d.qpos[adr] = home
-    d.qpos[int(m.joint(M.GRIPPER_JOINT).qposadr[0])] = gripper_angle
-    target = np.array([*home, gripper_angle])
-    _hold(m, d, target, SETTLE_S)
-    return d, adr, target
+def _raw_fraction(k: int) -> float:
+    """One control step after a sudden target jump on the bare motor (no ramp)."""
+    a = _fresh()
+    q0 = float(a.d.qpos[a._qadr[k]])
+    target = np.array([*E.Q_HOME, G.ANGLE_OPEN])
+    target[k] += STEP_RAD
+    a.d.ctrl[a._act] = target
+    for _ in range(a.substeps):
+        mujoco.mj_step(a.m, a.d)
+    return (float(a.d.qpos[a._qadr[k]]) - q0) / STEP_RAD
 
 
-def measure(home, control_dt: float, gripper_angle: float = 0.0) -> dict:
-    m = M.load()
-    home = np.asarray(home, dtype=np.float64)
+def measure() -> dict:
     rows = []
-    for k, name in enumerate(M.ARM_JOINTS):
-        row = {"joint": name}
-        for sign in (1.0, -1.0):
-            d, adr, target = _state(m, home, gripper_angle)
-            q0 = float(d.qpos[adr[k]])
-            target[k] += sign * STEP_RAD
-            _hold(m, d, target, control_dt)
-            frac = (float(d.qpos[adr[k]]) - q0) / (target[k] - q0)
-            _hold(m, d, target, SETTLE_S)
-            row[f"fraction_{'up' if sign > 0 else 'down'}"] = frac
-            row[f"hold_offset_{'up' if sign > 0 else 'down'}"] = abs(float(d.qpos[adr[k]])
-                                                                     - target[k])
-        d, adr, target = _state(m, home, gripper_angle)
-        lo, hi = m.joint(name).range
-        target[k] = float(np.clip(target[k] + (BIG_STEP_RAD if hi - target[k] > BIG_STEP_RAD
-                                               else -BIG_STEP_RAD), lo, hi))
-        d.ctrl[:len(target)] = target
-        vmax = 0.0
-        for _ in range(int(round(1.0 / m.opt.timestep))):
-            mujoco.mj_step(m, d)
-            vmax = max(vmax, abs(float(d.qvel[int(m.joint(name).dofadr[0])])))
-        row["peak_speed_rad_s"] = vmax
-        f = min(row["fraction_up"], row["fraction_down"])
-        row["tau_s"] = -control_dt / math.log(1.0 - f) if 0.0 < f < 1.0 else None
+    for k, name in enumerate(E.JOINTS):
+        row = {"joint": name, "raw_fraction": _raw_fraction(k)}
+        for sign, key in ((1.0, "fraction_up"), (-1.0, "fraction_down")):
+            a = _fresh()
+            q0 = float(a.d.qpos[a._qadr[k]])
+            act = np.array([*E.Q_HOME, 0.0])
+            act[k] += sign * STEP_RAD
+            a.apply(act)
+            row[key] = (float(a.d.qpos[a._qadr[k]]) - q0) / (sign * STEP_RAD)
+        for speed in SPEEDS_RAD_S:
+            a = _fresh()
+            act = np.array([*E.Q_HOME, 0.0])
+            direction = 1.0 if E.Q_MAX[k] - E.Q_HOME[k] > RUN_STEPS * speed * E.CONTROL_DT + 0.1 \
+                else -1.0
+            worst = 0.0
+            for _ in range(RUN_STEPS):
+                act[k] += direction * speed * E.CONTROL_DT
+                a.apply(act)
+                worst = max(worst, abs(float(a.d.qpos[a._qadr[k]]) - act[k]))
+            row[f"worst_lag_rad_at_{speed}_rad_s"] = float(worst)
         rows.append(row)
-    return {"mujoco": mujoco.__version__, "control_dt": control_dt, "step_rad": STEP_RAD,
-            "home": [float(x) for x in home], "joints": rows}
+    return {"mujoco": mujoco.__version__, "control_dt": E.CONTROL_DT, "step_rad": STEP_RAD,
+            "joints": rows}
 
 
 def main() -> int:
-    from amp.robots.so101 import embodiment as E
-
-    out = measure(E.Q_HOME, E.CONTROL_DT)
+    out = measure()
     print(json.dumps(out, indent=2))
     return 0
 

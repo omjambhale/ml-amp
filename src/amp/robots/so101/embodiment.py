@@ -36,16 +36,18 @@ Q_MAX = (1.91986, 1.7453293, 1.69, 1.658063, 2.8412063)
 # Found with AMP's own IK; the test checks the pose it gives.
 Q_HOME = (0.0, -0.35, 0.63, 1.29, 0.0)
 
-# PROVISIONAL planning speed limit. MEASURED peak speeds on a 0.8 rad step are 4.6-5.2 rad/s
-# (python -m amp.robots.so101.measure_drive); planning at well under half of that.
-QD_MAX = (2.0,) * 5
+# MEASURED through the adapter (python -m amp.robots.so101.measure_drive): a joint trails a target
+# moving at 1 rad/s by at most 0.002 rad; at 2 rad/s the motors' 2.94 N m force limit is reached
+# and the elbow falls 0.39 rad behind. So plans move at up to 1 rad/s.
+QD_MAX = (1.0,) * 5
 
 CONTROL_DT = 0.05
 
-# PROVISIONAL. The Menagerie motors are underdamped: 50 ms after a 0.05 rad target step a joint
-# has covered 124-144 % of it, so AMP's first-order lag does not describe them as they are. The
-# adapter (build step 6) must smooth its commands; these values are to be re-measured through it.
-TAU_S, TAU_BAND_S = 0.03, (0.02, 0.06)
+# MEASURED through the adapter, which ramps each target across the control step: one step after a
+# 0.05 rad target change a joint has covered 101-104 % of it, so the lag is close to none. (The
+# bare Menagerie motors cover 130-143 %: they overshoot, which is why the adapter ramps.) AMP's
+# model needs a positive lag; 0.010 s means 99.3 % per step, and the band spans 91.8-100 %.
+TAU_S, TAU_BAND_S = 0.010, (0.005, 0.020)
 
 # CHOSEN: the base stands on an 80 mm riser, so the table top is at z = -0.08 in the robot's frame.
 # With the base on the table itself the gripper can point straight down only below z = +0.09,

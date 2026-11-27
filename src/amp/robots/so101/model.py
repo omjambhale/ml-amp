@@ -117,7 +117,9 @@ def export(m, root: str = ROOT, visual_group: int = VISUAL_GROUP
         names = []
         for g in range(m.ngeom):
             if int(m.geom_bodyid[g]) == b and int(m.geom_group[g]) == visual_group:
-                key = f"{name}.{m.geom(g).name or g}"
+                # An unnamed geom is keyed by its place on its own body, so the key (and the
+                # description's sha256) does not change when a scene adds geoms elsewhere.
+                key = f"{name}.{m.geom(g).name or len(names)}"
                 meshes[key] = _visual_mesh(m, g)
                 names.append(key)
         links.append(LinkSpec(name=name, meshes=tuple(names)))
