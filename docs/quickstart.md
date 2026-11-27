@@ -123,6 +123,15 @@ export OMNI_KIT_ACCEPT_EULA=YES
 uv run amp doctor --robodojo
 ```
 
+## 11. SO-101
+
+Fetch the robot model and make the simulator's venv as [so101.md](so101.md), section 1, shows, then:
+
+```bash
+export AMP_SO101_PYTHON=~/so101/venv/bin/python
+uv run amp doctor --so101
+```
+
 ## Troubleshooting
 
 | Symptom | Fix |

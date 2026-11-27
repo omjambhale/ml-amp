@@ -58,6 +58,14 @@ The command for every result in the paper is in [docs/reproducing-the-paper.md](
       --reasoning high --corpus robodojo-seed2 --episodes 50 --gpus auto --output runs/robodojo
   ```
 
+- **SO-101** ([docs/so101.md](docs/so101.md), section 1 to install): a 5-joint hobby arm in MuJoCo, with
+  two tabletop tasks. Not one of the paper's benchmarks; results in `<output>/summary.json`:
+
+  ```bash
+  uv run amp eval so101 --harness amp1_basic --model opus-5.5 --episodes 5 \
+      --gpus auto --output runs/so101
+  ```
+
 ## Citation
 
 If you find this work useful, please cite:

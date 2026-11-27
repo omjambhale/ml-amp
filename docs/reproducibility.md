@@ -29,6 +29,12 @@ git -C external/robodojo checkout 09bd5f5e762b949f5858ece31347ce62057b3a5e
 git -C external/robodojo submodule update --init --recursive
 ```
 
+The SO-101 arm ([so101.md](so101.md)) is not one of the paper's benchmarks. Its robot model is
+MuJoCo Menagerie's `robotstudio_so101` folder, from
+`https://github.com/google-deepmind/mujoco_menagerie.git` at commit
+`eea4c7431b63da8278b0ff31638e0b0e941cec0e`; `make menagerie` fetches only that folder into
+`external/mujoco_menagerie`.
+
 Install RoboLab as [quickstart.md](quickstart.md), sections 2 and 3, shows, CaP-X as
 [capgym.md](capgym.md), section 1, and RoboDojo as [robodojo.md](robodojo.md), section 1. The command for each result is in [reproducing-the-paper.md](reproducing-the-paper.md).
 
