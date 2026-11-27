@@ -14,17 +14,20 @@ CORPUS = "so101-basic"
 CONTROL_DT = 0.05
 EPISODES = 50
 DEFAULT_EPISODES = 5
-EPISODE_LENGTH_S = 60.0
+EPISODE_LENGTH_S = 120.0
 # A guess at one episode's wall time (the agent's thinking dominates), for run-order planning.
 EST_S = 600.0
 LIFT_CUBE = "lift_cube"
 LIFT_M = 0.05
+# The cube must stay raised this long, without a break, to count: a knock or a throw does not.
+LIFT_HOLD_S = 1.0
 TASKS = {
     LIFT_CUBE: {
         "name": LIFT_CUBE,
         # Not "5 cm above the table": the robot server strips "<number> above the table" from what
         # the agent reads (robot_server/table_redact.py), which would hide the height asked for.
-        "instruction": "Pick up the red cube and raise it by at least 5 cm.",
+        "instruction": "Pick up the red cube, raise it by at least 5 cm and hold it there for at "
+                       "least one second.",
         "attributes": [TASK_SET],
         "episode_length_s": EPISODE_LENGTH_S,
     },
@@ -94,4 +97,5 @@ def corpus_meta(name: str, episodes: int | None = None,
     return {"name": name, "task_set": TASK_SET, "tasks": len(listed), "episodes_per_task": n,
             "all_tasks": len(listed) == len(TASKS), "units": len(listed) * n,
             "embodiment": EMBODIMENT, "control_dt": CONTROL_DT,
-            "episode_length_s": EPISODE_LENGTH_S, "simulator": "MuJoCo"}
+            "episode_length_s": EPISODE_LENGTH_S, "simulator": "MuJoCo",
+            "success": f"cube at least {LIFT_M} m above its start for {LIFT_HOLD_S} s"}

@@ -194,7 +194,9 @@ def test_agent_sdk_picks_the_cube_through_the_robot_server(stack):
     assert _post(url, "/api/tasks/select", {"task": B.LIFT_CUBE, "episode": 0})["ok"]
     state = _wait("the episode", lambda: (get_state(url) or {}).get("mode") == "awaiting_plan"
                   and get_state(url), procs, logs)
-    assert "5 cm" in state["instruction"], "the agent is told how far to lift"
+    assert "5 cm" in state["instruction"] and "one second" in state["instruction"], \
+        "the agent is told how far to lift and for how long"
+    assert state["max_steps"] == round(B.EPISODE_LENGTH_S / B.CONTROL_DT) == 2400
     ep = Episode(worker_url=url)
     obs = ep.observe()
     assert obs["embodiment"] == B.EMBODIMENT or B.EMBODIMENT in json.dumps(obs["embodiment"])
@@ -225,8 +227,9 @@ def test_agent_sdk_picks_the_cube_through_the_robot_server(stack):
     assert 0.020 < held < 0.035, f"the jaw stopped on the 30 mm cube (gap {held * 1e3:.1f} mm)"
     try:
         ep.move_to([cx, cy, zc + 0.08, *top_down_quat(moved)], 4.0)
+        ep.hold(2.0)  # success needs the cube kept up for one second
     except Exception as e:  # noqa: BLE001
-        assert "over" in str(e), e  # the episode may end, on success, during the lift
+        assert "over" in str(e), e  # the episode ends, on success, during the lift or the hold
 
     done = _wait("the result", lambda: (get_state(url) or {}).get("result"), procs, logs)
     assert done["success"] is True and done["score"] == 1.0

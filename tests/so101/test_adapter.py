@@ -11,6 +11,7 @@ from amp.geometry.embodiment import Embodiment  # noqa: E402
 from amp.link.robot import robot_payload  # noqa: E402
 from amp.planning.candidates import solve_best  # noqa: E402
 from amp.robots.capgym.client import pack_frame, rig  # noqa: E402
+from amp.benchmarks import so101 as B  # noqa: E402
 from amp.robots.so101 import embodiment as E  # noqa: E402
 from amp.robots.so101 import gripper as G  # noqa: E402
 from amp.robots.so101 import model as M  # noqa: E402
@@ -97,7 +98,7 @@ def test_holds_home_for_200_steps(sim):
     q = np.array(sim.d.qpos[sim._qadr])
     assert np.abs(q - np.array(E.Q_HOME)).max() < 2e-3, "gravity sag at home is under 2 mrad"
     assert abs(sim.cube_height()) < 1e-3 and sim.success() == (False, 0.0)
-    assert sim.steps == 200 and sim.horizon() == round(60.0 / E.CONTROL_DT) - 200
+    assert sim.steps == 200 and sim.horizon() == round(B.EPISODE_LENGTH_S / E.CONTROL_DT) - 200
 
 
 def test_rejects_bad_actions(sim):
@@ -189,6 +190,54 @@ def test_camera_geometry_agrees_with_its_depth(rendered, camera):
     assert img.depth[int(v), int(u)] == pytest.approx(p[2], abs=0.01)
 
 
+def test_episode_is_two_minutes(sim):
+    assert B.EPISODE_LENGTH_S == 120.0
+    assert sim.tasks()[0]["episode_length_s"] == 120.0 and sim.horizon() == 2400
+
+
+def _throw_cube(sim, speed: float) -> None:
+    """Give the resting cube an upward speed (m/s), as a hard knock would."""
+    sim.d.qvel[int(sim.m.joint(S.CUBE).dofadr[0]) + 2] = speed
+
+
+def test_a_thrown_cube_does_not_count(sim):
+    """Thrown 20 cm up, the cube is above the 5 cm line for about 0.35 s: not a success."""
+    _throw_cube(sim, 2.0)
+    peak, longest, ever = 0.0, 0.0, False
+    for _ in range(60):
+        sim.apply(HOME)
+        peak, longest = max(peak, sim.cube_height()), max(longest, sim.raised_s())
+        ever = ever or sim.success()[0]
+    assert peak > 0.15, "the cube really went well above the line"
+    assert 0.1 < longest < B.LIFT_HOLD_S, f"above the line for {longest:.2f} s"
+    assert not ever and sim.success() == (False, 0.0)
+    assert abs(sim.cube_height()) < 0.01, "it fell back to the table"
+    assert sim.raised_s() == 0.0, "and the count reset"
+
+
+def test_success_needs_one_unbroken_second(sim):
+    """The count restarts whenever the cube drops below the line."""
+    adr = int(sim.m.joint(S.CUBE).qposadr[0])
+
+    def hold_cube_at(height, steps):
+        out = []
+        for _ in range(steps):
+            sim.d.qpos[adr + 2] = sim._cube_z0 + height
+            sim.d.qvel[int(sim.m.joint(S.CUBE).dofadr[0]):][:6] = 0.0
+            mujoco.mj_forward(sim.m, sim.d)
+            sim._raised_steps = sim._raised_steps + 1 if sim.cube_height() >= B.LIFT_M else 0
+            out.append(sim.success()[0])
+        return out
+
+    assert sim.hold_steps == round(B.LIFT_HOLD_S / E.CONTROL_DT) == 20
+    assert not any(hold_cube_at(0.06, 19)), "19 steps (0.95 s) is not enough"
+    assert not any(hold_cube_at(0.04, 1)), "a dip below the line"
+    assert sim.raised_s() == 0.0
+    assert not any(hold_cube_at(0.06, 19)), "the count started again from zero"
+    assert hold_cube_at(0.06, 1) == [True], "the 20th unbroken step counts"
+    assert not any(hold_cube_at(0.049, 3)), "just under 5 cm never counts"
+
+
 def test_smoke_script(tmp_path):
     out = smoke.run(tmp_path, render=False)
     assert out["home_error_rad"] < 2e-3 and out["cube_moved_m"] < 1e-3
@@ -239,6 +288,9 @@ def test_scripted_pick_lifts_the_cube(sim, episode):
     held = float(G.reading_of_angle(sim.d.qpos[sim._jaw]))
     assert held < G.HELD_BELOW, "the jaw stopped on the cube, short of its empty-closed reading"
     move(plan[0], 1.0, 0.3)
+    assert sim.cube_height() >= B.LIFT_M
+    for _ in range(sim.hold_steps):
+        sim.apply([*plan[0], 1.0])
     ok, score = sim.success()
     print(f"\nepisode {episode}: lifted {sim.cube_height() * 1e3:.0f} mm, reading {held:.3f}")
     assert ok and score == 1.0

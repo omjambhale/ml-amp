@@ -12,7 +12,14 @@ from collections.abc import Sequence
 import mujoco
 import numpy as np
 
-from amp.benchmarks.so101 import EPISODE_LENGTH_S, EPISODES, LIFT_CUBE, LIFT_M, TASKS
+from amp.benchmarks.so101 import (
+    EPISODE_LENGTH_S,
+    EPISODES,
+    LIFT_CUBE,
+    LIFT_HOLD_S,
+    LIFT_M,
+    TASKS,
+)
 from amp.contracts.embodiment import EmbodimentSpec, RobotDescription
 from amp.robots.capgym.adapter import CameraImage, Frame
 from amp.robots.so101 import embodiment as E
@@ -75,6 +82,8 @@ class So101Adapter:
         self.steps = 0
         self._target = np.zeros(6)
         self._cube_z0 = 0.0
+        self.hold_steps = max(1, int(round(LIFT_HOLD_S / E.CONTROL_DT)))
+        self._raised_steps = 0
 
     def embodiment(self) -> EmbodimentSpec:
         return self.spec
@@ -114,7 +123,7 @@ class So101Adapter:
         for _ in range(int(round(SETTLE_S / m.opt.timestep))):
             mujoco.mj_step(m, d)
         self._cube_z0 = float(d.xpos[self._cube][2])
-        self.episode, self.steps = episode, 0
+        self.episode, self.steps, self._raised_steps = episode, 0, 0
 
     def horizon(self) -> int | None:
         return max(0, int(round(EPISODE_LENGTH_S / E.CONTROL_DT)) - self.steps)
@@ -176,13 +185,20 @@ class So101Adapter:
             mujoco.mj_step(self.m, self.d)
         self._target = new
         self.steps += 1
+        self._raised_steps = self._raised_steps + 1 if self.cube_height() >= LIFT_M else 0
 
     def cube_height(self) -> float:
         """How far (m) the cube's centre is above where it rested at reset."""
         return float(self.d.xpos[self._cube][2]) - self._cube_z0
 
+    def raised_s(self) -> float:
+        """How long (simulated s) the cube has now been at least LIFT_M up, without a break."""
+        return self._raised_steps * E.CONTROL_DT
+
     def success(self) -> tuple[bool, float]:
-        ok = self.cube_height() >= LIFT_M
+        """The cube has stayed at least LIFT_M above its start for LIFT_HOLD_S, checked after
+        every control step: one that is knocked or thrown upward falls back before that."""
+        ok = self._raised_steps >= self.hold_steps
         return ok, 1.0 if ok else 0.0
 
     def provenance(self) -> dict:
