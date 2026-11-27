@@ -1,8 +1,9 @@
-"""The SO-101 adapter records one mp4 per episode: the hero and wrist views side by side, one
-frame per control step."""
+"""The SO-101 adapter records each episode as one mp4 per view (scene camera, wrist camera and
+the hero viewport), one frame per control step."""
 
 import glob
 import os
+import shutil
 import tempfile
 
 import numpy as np
@@ -38,10 +39,36 @@ def test_smoke_writes_the_video(tmp_path):
     frames, fps = _read(out["video"])
     assert len(frames) == out["video_frames"] == smoke.HOLD_STEPS + 1
     assert fps == pytest.approx(1.0 / E.CONTROL_DT)
-    assert frames[0].shape == (720, 2240, 3)
-    left, right = frames[-1][:, :1280], frames[-1][:, 1280:]  # hero 1280 wide, wrist 960
-    assert left.std() > 5 and right.std() > 5  # both tiles show a scene, not a blank
-    assert left.shape[1] == 1280 and right.shape[1] == 960
+    assert frames[0].shape == (480, 640, 3), "the scene camera, alone, at the agent's size"
+    assert sorted(p.name for p in tmp_path.glob("*.mp4")) == [
+        "video_0.mp4", "video_0_viewport.mp4", "video_wrist_0.mp4"], "one view per file"
+    wrist, _ = _read(tmp_path / "video_wrist_0.mp4")
+    hero, _ = _read(tmp_path / "video_0_viewport.mp4")
+    assert wrist[0].shape == (480, 640, 3) and hero[0].shape == (720, 1280, 3)
+    assert len(wrist) == len(hero) == len(frames)
+    for last in (frames[-1], wrist[-1], hero[-1]):
+        assert last.std() > 5  # each shows a scene, not a blank
+    assert not np.array_equal(frames[-1], wrist[-1])  # and they are different cameras
+    if shutil.which("ffmpeg"):
+        for p in tmp_path.glob("*.mp4"):
+            cap = cv2.VideoCapture(str(p))
+            fourcc = int(cap.get(cv2.CAP_PROP_FOURCC)).to_bytes(4, "little").decode()
+            cap.release()
+            assert fourcc in ("avc1", "h264"), f"{p.name} is H.264 when ffmpeg is installed"
+
+
+def test_video_file_names():
+    from amp.robots.so101.adapter import video_path
+
+    assert video_path("/r/t/video_3.mp4", "") == "/r/t/video_3.mp4"
+    assert video_path("/r/t/video_3.mp4", "wrist") == "/r/t/video_wrist_3.mp4"
+    assert video_path("/r/t/video_3.mp4", "viewport") == "/r/t/video_3_viewport.mp4"
+    assert video_path("v.mp4", "wrist") == "v_wrist.mp4"
+    # RoboLab's uploader pattern (robots/robolab/records.py) picks all three up for episode 3.
+    from amp.robots.robolab.records import episode_file_names
+
+    names = [os.path.basename(video_path("video_3.mp4", t)) for t in ("", "wrist", "viewport")]
+    assert episode_file_names([*names, "video_13.mp4"], 3) == sorted(names)
 
 
 def test_each_reset_starts_a_new_video(tmp_path):

@@ -4,7 +4,7 @@
 
 Resets the scene, holds the home pose for 200 control steps, renders both cameras, and packs the
 frame the way AMP's link client does. With --out it also saves the camera images as PNG and the
-episode video (hero and wrist views side by side, one frame per control step) as video_0.mp4.
+episode videos (one file per view, one frame per control step): video_0.mp4 and its siblings.
 """
 
 from __future__ import annotations

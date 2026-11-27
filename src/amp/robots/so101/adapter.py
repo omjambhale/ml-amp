@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import tempfile
 from collections.abc import Sequence
 
@@ -44,11 +45,82 @@ OPEN_BELOW, CLEAR_M = 0.5, 0.05
 TCP_SITE = "gripperframe"
 OPENCV_FROM_MUJOCO =np.diag([1.0, -1.0, -1.0, 1.0])
 Mesh = tuple[np.ndarray, np.ndarray]
-# The episode video: the hero view (a camera the agent never receives) beside the wrist view,
-# both 720 high. The agent's own cameras stay 640 x 480 and are not what is recorded.
-VIDEO_TILES = ((S.HERO_CAMERA, S.HERO_WIDTH, S.HERO_HEIGHT), (E.WRIST_CAMERA, 960, 720))
-VIDEO_SIZE = (sum(w for _, w, _ in VIDEO_TILES), S.HERO_HEIGHT)  # 2240 x 720
-VIDEO_FOURCC = "mp4v"   # MPEG-4 Part 2: the one mp4 codec opencv-python-headless can write
+# The episode's videos, one view per file as the other backends keep them (RoboLab: a sensor
+# video <name>_<k>.mp4 and a viewport video <name>_<k>_viewport.mp4): the two cameras the agent
+# sees, at the size it sees them, and the hero view, which it never receives.
+# (file tag, camera, width, height)
+VIDEO_VIEWS = (("", E.SCENE_CAMERA, E.CAMERA_WIDTH, E.CAMERA_HEIGHT),
+               ("wrist", E.WRIST_CAMERA, E.CAMERA_WIDTH, E.CAMERA_HEIGHT),
+               ("viewport", S.HERO_CAMERA, S.HERO_WIDTH, S.HERO_HEIGHT))
+# H.264 through ffmpeg (libx264), as RoboDojo's videos are; without ffmpeg, OpenCV's MPEG-4.
+FFMPEG_CODEC = ("-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20",
+                "-movflags", "+faststart")
+FALLBACK_FOURCC = "mp4v"
+
+
+def video_path(path: str, tag: str) -> str:
+    """Where a view's file goes, given the scene video's path: video_3.mp4 with tag "wrist" is
+    video_wrist_3.mp4, and with tag "viewport" video_3_viewport.mp4."""
+    if not tag:
+        return path
+    folder, name = os.path.split(path)
+    stem, ext = os.path.splitext(name)
+    base, sep, k = stem.rpartition("_")
+    if tag == "viewport" or not (sep and k.isdigit()):
+        return os.path.join(folder, f"{stem}_{tag}{ext}")
+    return os.path.join(folder, f"{base}_{tag}_{k}{ext}")
+
+
+class _Mp4:
+    """One view's video, written frame by frame into a temp file."""
+
+    def __init__(self, width: int, height: int, fps: float):
+        fd, self.path = tempfile.mkstemp(prefix="so101_", suffix=".mp4")
+        os.close(fd)
+        self._proc = self._cv = None
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            self._proc = subprocess.Popen(
+                [ffmpeg, "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                 "-s", f"{width}x{height}", "-r", f"{fps:g}", "-i", "-", "-an", *FFMPEG_CODEC,
+                 self.path],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        import cv2
+
+        self._cv = cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*FALLBACK_FOURCC), fps,
+                                   (width, height))
+        if not self._cv.isOpened():
+            self.discard()
+            raise OSError("no video encoder: neither ffmpeg nor OpenCV's mp4v")
+
+    def write(self, rgb: np.ndarray) -> None:
+        if self._proc is not None:
+            self._proc.stdin.write(np.ascontiguousarray(rgb).tobytes())
+        elif self._cv is not None:
+            self._cv.write(np.ascontiguousarray(rgb[:, :, ::-1]))  # RGB -> BGR
+
+    def close(self) -> bool:
+        """Finish the file; False when the encoder failed."""
+        proc, self._proc = self._proc, None
+        cv, self._cv = self._cv, None
+        if cv is not None:
+            cv.release()
+        if proc is None:
+            return cv is not None
+        try:
+            proc.stdin.close()
+            return proc.wait(120) == 0
+        except (OSError, subprocess.TimeoutExpired):
+            proc.kill()
+            return False
+
+    def discard(self) -> None:
+        self.close()
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
 
 
 def _pose(mat, pos) -> np.ndarray:
@@ -91,8 +163,7 @@ class So101Adapter:
         self._index()
         self._renderer = None
         self._video_renderer = None
-        self._video = None
-        self._video_tmp: str | None = None
+        self._video: list[_Mp4] | None = None
         self.video_frames = 0
         self.task: str | None = None
         self.episode: int | None = None
@@ -315,52 +386,51 @@ class So101Adapter:
         self._drop_video()
         if not self._render:
             return
-        import cv2
-
-        fd, self._video_tmp = tempfile.mkstemp(prefix="so101_", suffix=".mp4")
-        os.close(fd)
-        self._video = cv2.VideoWriter(self._video_tmp, cv2.VideoWriter_fourcc(*VIDEO_FOURCC),
-                                      1.0 / E.CONTROL_DT, VIDEO_SIZE)
-        if not self._video.isOpened():
+        try:
+            self._video = [_Mp4(w, h, 1.0 / E.CONTROL_DT) for _, _, w, h in VIDEO_VIEWS]
+        except OSError:
             self._drop_video()
             return
         if self._video_renderer is None:
-            self._video_renderer = [(name, mujoco.Renderer(self.m, height=h, width=w))
-                                    for name, w, h in VIDEO_TILES]
+            self._video_renderer = [(camera, mujoco.Renderer(self.m, height=h, width=w))
+                                    for _, camera, w, h in VIDEO_VIEWS]
         self._video_frame()
 
     def _video_frame(self) -> None:
-        """One frame: the hero view and the wrist view, side by side."""
+        """One frame of every view, each into its own file."""
         if self._video is None:
             return
-        tiles = []
-        for name, r in self._video_renderer:
-            r.update_scene(self.d, camera=name)
-            tiles.append(r.render())
-        self._video.write(np.ascontiguousarray(np.hstack(tiles)[:, :, ::-1]))  # RGB -> BGR
+        try:
+            for out, (camera, r) in zip(self._video, self._video_renderer):
+                r.update_scene(self.d, camera=camera)
+                out.write(r.render())
+        except OSError:  # the encoder went away: no video rather than a failed episode
+            self._drop_video()
+            return
         self.video_frames += 1
 
     def save_video(self, path: str) -> bool:
-        """Close this episode's video and move it to path; False when there is none."""
-        v, self._video = self._video, None
-        if v is None or self._video_tmp is None:
+        """Close this episode's videos and move them into place: the scene camera's at `path`
+        (video_<k>.mp4), the others beside it as video_wrist_<k>.mp4 and video_<k>_viewport.mp4.
+        False when there is no video."""
+        videos, self._video = self._video, None
+        if videos is None:
             return False
-        v.release()
-        shutil.move(self._video_tmp, path)
-        os.chmod(path, 0o644)  # mkstemp made it owner-only, unlike the other result files
-        self._video_tmp = None
-        return True
+        ok = True
+        for (tag, *_), v in zip(VIDEO_VIEWS, videos):
+            if not v.close():
+                v.discard()
+                ok = False
+                continue
+            to = video_path(path, tag)
+            shutil.move(v.path, to)
+            os.chmod(to, 0o644)  # mkstemp made it owner-only, unlike the other result files
+        return ok
 
     def _drop_video(self) -> None:
-        v, self._video = self._video, None
-        if v is not None:
-            v.release()
-        if self._video_tmp is not None:
-            try:
-                os.remove(self._video_tmp)
-            except OSError:
-                pass
-            self._video_tmp = None
+        videos, self._video = self._video, None
+        for v in videos or ():
+            v.discard()
         self.video_frames = 0
 
     def close(self) -> None:
