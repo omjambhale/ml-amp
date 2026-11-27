@@ -41,8 +41,14 @@ def top_down_quat(yaw: float) -> list[float]:
     return [0.0, math.cos(yaw / 2), math.sin(yaw / 2), 0.0]
 
 
-def banana_grasp(P: np.ndarray, fit_m: float = FIT_M) -> tuple[float, float, float, float]:
-    """(x, y, yaw, width) of the narrowest-enough section nearest the banana's middle.
+SHOULDER_M = 0.045    # the banana's middle ~90 mm is 36-38 mm wide (docs/so101.md, section 6): too tight
+
+
+def banana_grasp(P: np.ndarray, fit_m: float = FIT_M,
+                 min_off_m: float = SHOULDER_M) -> tuple[float, float, float, float]:
+    """(x, y, yaw, width) of the narrow-enough section nearest the banana's middle, but at least
+    min_off_m from it: one camera sees only part of each section, so the seen width runs low, and
+    the measured mesh (docs/so101.md, section 6) is 33-35 mm only on the shoulders.
 
     The banana's long axis is its points' main direction in xy; sections are 1 cm slices across
     it, and the closing axis lies across the banana."""
@@ -58,13 +64,39 @@ def banana_grasp(P: np.ndarray, fit_m: float = FIT_M) -> tuple[float, float, flo
             continue
         w = float(np.ptp(t[m]))
         mid = float(0.5 * (t[m].min() + t[m].max()))
-        if w <= fit_m and (best is None or abs(a) < abs(best[0])):
+        if abs(a) >= min_off_m and w <= fit_m and (best is None or abs(a) < abs(best[0])):
             best = (a, mid, w)
     if best is None:
         raise AssertionError("no banana section narrow enough for the 40 mm stroke")
     a, mid, w = best
-    x, y = c + a * u + mid * n
-    return float(x), float(y), math.atan2(n[1], n[0]), w
+    p0 = c + a * u + mid * n
+    # The banana is curved: across its shoulder its own direction is ~30-40 deg off the whole
+    # banana's axis, and a jaw closing that far off square meets a ~41 mm diagonal. Square up to
+    # the points within 25 mm of the section instead.
+    local = xy[np.linalg.norm(xy - p0, axis=1) < 0.025]
+    if len(local) >= 20:
+        ul = np.linalg.svd(local - local.mean(0), full_matrices=False)[2][0]
+        n = np.array([-ul[1], ul[0]])
+        t = (local - p0) @ n
+        sec = local[np.abs((local - p0) @ ul) < 0.005]
+        if len(sec) >= 5:
+            ts = (sec - p0) @ n
+            w = float(np.ptp(ts))
+            p0 = p0 + 0.5 * (ts.min() + ts.max()) * n
+    return float(p0[0]), float(p0[1]), math.atan2(n[1], n[0]), w
+
+
+def test_banana_grasp_squares_up_to_a_curved_banana():
+    """On an arc, the jaw closes across the banana where it grasps, not across its overall axis."""
+    rng = np.random.default_rng(1)
+    R, th = 0.15, rng.uniform(-0.6, 0.6, 6000)               # a 180 mm arc of radius 150 mm
+    half = 0.019 * np.sqrt(np.clip(1 - (th / 0.6) ** 2, 0, 1))
+    r = R + rng.uniform(-1, 1, th.size) * half
+    P = np.c_[r * np.cos(th), r * np.sin(th), np.zeros_like(th)]
+    x, y, yaw, w = banana_grasp(P)
+    radial = math.atan2(y, x)                                 # across the arc = along the radius
+    off = abs((yaw - radial + math.pi / 2) % math.pi - math.pi / 2)
+    assert off < math.radians(8), f"closing axis {math.degrees(off):.0f} deg off square"
 
 
 def test_banana_grasp_finds_a_narrow_section():
@@ -157,9 +189,11 @@ def test_agent_sdk_puts_the_banana_in_the_bowl(stack):
 
     cloud = ep.cloud()
     xyz, rgb = np.asarray(cloud.xyz), np.asarray(cloud.rgb).astype(float)
-    on_table = xyz[:, 2] > TABLE_Z + 0.004
-    yellow = on_table & (rgb[:, 0] > 140) & (rgb[:, 1] > 110) & (rgb[:, 2] < 0.6 * rgb[:, 1])
-    red = on_table & (rgb[:, 0] > 120) & (rgb[:, 1] < 80) & (rgb[:, 2] < 80)
+    # MEASURED in this scene's cloud: banana ~(209, 187, 33), bowl ~(105, 25, 25), oak table
+    # ~(205, 169, 115). Only points standing on the table, not the room behind it.
+    on_table = (xyz[:, 2] > TABLE_Z + 0.004) & (xyz[:, 2] < TABLE_Z + 0.12)
+    yellow = on_table & (rgb[:, 0] > 150) & (rgb[:, 1] > 130) & (rgb[:, 2] < 80)
+    red = on_table & (rgb[:, 0] > 70) & (rgb[:, 0] > 2.5 * rgb[:, 1]) & (rgb[:, 0] > 2.5 * rgb[:, 2])
     np.save(logs / "cloud_xyz.npy", xyz)
     np.save(logs / "cloud_rgb.npy", rgb)
     assert yellow.sum() > 100, f"the banana shows up yellow ({yellow.sum()} points)"
@@ -167,7 +201,7 @@ def test_agent_sdk_puts_the_banana_in_the_bowl(stack):
     B, Q = xyz[yellow], xyz[red]
     x, y, yaw, width = banana_grasp(B)
     top = float(np.percentile(B[:, 2], 98))
-    zc = max(TABLE_Z + 0.012, top - 0.014)                       # pads around the banana's middle
+    zc = max(TABLE_Z + 0.012, top - 0.018)               # the TCP at the banana's mid-height
     bx, by = float(np.median(Q[:, 0])), float(np.median(Q[:, 1]))
     rim = float(np.percentile(Q[:, 2], 99))
     print(f"\nbanana grasp at ({x:.3f}, {y:.3f}) width {width * 1e3:.1f} mm, top {top:.3f}; "
@@ -179,13 +213,22 @@ def test_agent_sdk_puts_the_banana_in_the_bowl(stack):
                 return a
         raise AssertionError(f"the server's IK reaches no straight-down pose at {px, py, pz}")
 
+    def snap(tag):   # front and wrist images into the test's folder, to see what went wrong
+        from PIL import Image
+        for cam in ("front", "wrist_cam"):
+            Image.fromarray(np.asarray(ep.rgb(cam), dtype=np.uint8)).save(logs / f"{tag}_{cam}.png")
+
     up = max(zc + 0.08, rim + 0.06)
     grasp = next(a for a in (yaw, yaw + math.pi)
                  if ep.ik([x, y, up, *top_down_quat(a)])["reachable"]
                  and ep.ik([x, y, zc, *top_down_quat(a)])["reachable"])
     ep.move_to([x, y, up, *top_down_quat(grasp)], 6.0)
+    snap("1_above")
     ep.move_to([x, y, zc, *top_down_quat(grasp)], 3.0)
+    snap("2_down")
+    print(f"TCP asked ({x:.3f}, {y:.3f}, {zc:.3f}) yaw {math.degrees(grasp):.0f} deg; fk {ep.fk()}")
     ep.gripper(True, 1.5)
+    snap("3_closed")
     held = ep.observe()["robot"]["gripper_gap_m"]
     assert 0.015 < held < 0.037, f"the jaw stopped on the banana (gap {held * 1e3:.1f} mm)"
     ep.move_to([x, y, up, *top_down_quat(grasp)], 4.0)
