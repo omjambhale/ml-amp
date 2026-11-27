@@ -1,4 +1,4 @@
-"""SO-101: "so101-basic", the SO-101 arm's tabletop tasks in MuJoCo (docs/so101/DESIGN.md).
+"""SO-101: "so101-basic", the SO-101 arm's tabletop tasks in MuJoCo (docs/so101.md).
 
 Standard library only: the launcher imports this module, and MuJoCo lives in the simulator's own
 Python, not the launcher's.

@@ -5,7 +5,7 @@
 
 One gateway is shared; each GPU hosts a few slots, each a robot server and one SO-101 simulator
 process (python -m amp.robots.so101) rendering with EGL. Rerunning with the same --output skips
-the units already final (docs/so101/DESIGN.md).
+the units already final (docs/so101.md).
 """
 
 from __future__ import annotations
