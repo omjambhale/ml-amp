@@ -38,7 +38,39 @@ def convert(out: Path = DEFAULT_OUT, force: bool = False) -> Path:
     usd = Path(MjcfConverter(cfg).usd_path)
     if not usd.is_file():
         raise RuntimeError(f"MjcfConverter wrote no {usd} (see Kit's log above)")
+    single_articulation_root(usd)
     return usd
+
+
+def single_articulation_root(usd: Path) -> list[str]:
+    """Keep one articulation root: the robot's base link.
+
+    Isaac Sim 5.0's MJCF importer also marks the MJCF's empty `worldBody` as an articulation
+    root, and Isaac Lab refuses a prim tree with two. The removal is authored in the USD's root
+    layer, over the importer's layers. Returns the paths it removed the root from."""
+    from pxr import Usd, UsdPhysics
+
+    stage = Usd.Stage.Open(str(usd))
+    roots = [p for p in stage.Traverse() if p.HasAPI(UsdPhysics.ArticulationRootAPI)]
+    keep = [p for p in roots if p.GetPath().name == "base"]
+    if len(keep) != 1:
+        raise RuntimeError(f"{usd}: expected one articulation root on the base, found "
+                           f"{[str(p.GetPath()) for p in roots]}")
+    removed = []
+    for p in roots:
+        if p != keep[0]:
+            p.RemoveAPI(UsdPhysics.ArticulationRootAPI)
+            removed.append(str(p.GetPath()))
+    # The importer's world joint anchors the base at the origin whatever pose the robot is spawned
+    # at. Switched off here; the robot cfg's fix_root_link=True makes Isaac Lab add one at the
+    # spawned pose instead.
+    for p in stage.Traverse():
+        if p.IsA(UsdPhysics.FixedJoint) and not UsdPhysics.FixedJoint(p).GetBody0Rel().GetTargets() \
+                and p.GetName().startswith("rootJoint"):
+            p.SetActive(False)
+            removed.append(str(p.GetPath()))
+    stage.GetRootLayer().Save()
+    return removed
 
 
 def main() -> int:
