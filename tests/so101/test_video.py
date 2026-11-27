@@ -1,4 +1,5 @@
-"""The SO-101 adapter records one mp4 per episode: both cameras side by side, one frame per step."""
+"""The SO-101 adapter records one mp4 per episode: the hero and wrist views side by side, one
+frame per control step."""
 
 import glob
 import os
@@ -37,10 +38,10 @@ def test_smoke_writes_the_video(tmp_path):
     frames, fps = _read(out["video"])
     assert len(frames) == out["video_frames"] == smoke.HOLD_STEPS + 1
     assert fps == pytest.approx(1.0 / E.CONTROL_DT)
-    assert frames[0].shape == (480, 1280, 3)
-    left, right = frames[-1][:, :640], frames[-1][:, 640:]
+    assert frames[0].shape == (720, 2240, 3)
+    left, right = frames[-1][:, :1280], frames[-1][:, 1280:]  # hero 1280 wide, wrist 960
     assert left.std() > 5 and right.std() > 5  # both tiles show a scene, not a blank
-    assert not np.array_equal(left, right)      # and two different cameras
+    assert left.shape[1] == 1280 and right.shape[1] == 960
 
 
 def test_each_reset_starts_a_new_video(tmp_path):
@@ -74,3 +75,35 @@ def test_no_render_no_video(tmp_path):
     finally:
         a.close()
     assert set(glob.glob(os.path.join(tempfile.gettempdir(), "so101_*.mp4"))) == before
+
+
+def test_the_look_and_the_hero_camera():
+    """Stage 3: wood, floor, pale backdrop, shadows, and a hero camera the agent never gets."""
+    import mujoco
+
+    from amp.robots.so101 import scene as S
+
+    a = So101Adapter()
+    try:
+        a.load(LIFT_CUBE)
+        a.reset(0)
+        assert S.HERO_CAMERA not in {c.name for c in a.spec.cameras}, "not an agent camera"
+        assert [(c.name, c.width, c.height) for c in a.spec.cameras] == [
+            (E.SCENE_CAMERA, 640, 480), (E.WRIST_CAMERA, 640, 480)], "the agent's are unchanged"
+        try:
+            r = mujoco.Renderer(a.m, height=S.HERO_HEIGHT, width=S.HERO_WIDTH)
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"this machine cannot render offscreen: {e!r}")
+        r.update_scene(a.d, camera=S.HERO_CAMERA)
+        hero = r.render().astype(int)
+        r.close()
+        assert hero.shape == (720, 1280, 3)
+        assert (hero.sum(axis=2) < 30).mean() < 0.01, "no black backdrop"
+        red = (hero[..., 0] > 140) & (hero[..., 1] < 90) & (hero[..., 2] < 90)
+        assert 200 < red.sum() < 6000, "only the cube is red: the wood is not mistaken for it"
+        assert a.m.light_castshadow.sum() == 1, "one light throws the shadows"
+        wood = S.wood_pixels()
+        assert wood.shape == (S.WOOD_PX, S.WOOD_PX, 3) and np.array_equal(wood, S.wood_pixels())
+        assert wood[..., 1].min() > 60 and wood.std() > 10, "a grained brown, made in code"
+    finally:
+        a.close()

@@ -44,7 +44,10 @@ OPEN_BELOW, CLEAR_M = 0.5, 0.05
 TCP_SITE = "gripperframe"
 OPENCV_FROM_MUJOCO =np.diag([1.0, -1.0, -1.0, 1.0])
 Mesh = tuple[np.ndarray, np.ndarray]
-VIDEO_SCALE = 1         # each camera at full size, side by side: 1280 x 480
+# The episode video: the hero view (a camera the agent never receives) beside the wrist view,
+# both 720 high. The agent's own cameras stay 640 x 480 and are not what is recorded.
+VIDEO_TILES = ((S.HERO_CAMERA, S.HERO_WIDTH, S.HERO_HEIGHT), (E.WRIST_CAMERA, 960, 720))
+VIDEO_SIZE = (sum(w for _, w, _ in VIDEO_TILES), S.HERO_HEIGHT)  # 2240 x 720
 VIDEO_FOURCC = "mp4v"   # MPEG-4 Part 2: the one mp4 codec opencv-python-headless can write
 
 
@@ -314,27 +317,25 @@ class So101Adapter:
             return
         import cv2
 
-        cam = self.spec.cameras[0]
-        w, h = cam.width // VIDEO_SCALE, cam.height // VIDEO_SCALE
         fd, self._video_tmp = tempfile.mkstemp(prefix="so101_", suffix=".mp4")
         os.close(fd)
         self._video = cv2.VideoWriter(self._video_tmp, cv2.VideoWriter_fourcc(*VIDEO_FOURCC),
-                                      1.0 / E.CONTROL_DT, (w * len(self.spec.cameras), h))
+                                      1.0 / E.CONTROL_DT, VIDEO_SIZE)
         if not self._video.isOpened():
             self._drop_video()
             return
         if self._video_renderer is None:
-            self._video_renderer = mujoco.Renderer(self.m, height=h, width=w)
+            self._video_renderer = [(name, mujoco.Renderer(self.m, height=h, width=w))
+                                    for name, w, h in VIDEO_TILES]
         self._video_frame()
 
     def _video_frame(self) -> None:
-        """One frame: every camera's RGB, side by side in spec order (front, then wrist)."""
+        """One frame: the hero view and the wrist view, side by side."""
         if self._video is None:
             return
-        r = self._video_renderer
         tiles = []
-        for c in self.spec.cameras:
-            r.update_scene(self.d, camera=c.name)
+        for name, r in self._video_renderer:
+            r.update_scene(self.d, camera=name)
             tiles.append(r.render())
         self._video.write(np.ascontiguousarray(np.hstack(tiles)[:, :, ::-1]))  # RGB -> BGR
         self.video_frames += 1
@@ -370,7 +371,7 @@ class So101Adapter:
     def _close_renderers(self) -> None:
         r, self._renderer = self._renderer, None
         vr, self._video_renderer = self._video_renderer, None
-        for x in (r, vr):
+        for x in (r, *(v for _, v in vr or ())):
             if x is not None:
                 try:
                     x.close()
