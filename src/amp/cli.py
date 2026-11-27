@@ -36,6 +36,8 @@ def _tree() -> dict[str, Cmd]:
                           "amp.eval.capgym_official:main", landing="the CaP-Gym launcher"),
             "robodojo": Cmd("RoboDojo, through RoboDojo's official runner, on local GPUs",
                             "amp.eval.robodojo_official:main", landing="the RoboDojo launcher"),
+            "so101": Cmd("the SO-101 arm's MuJoCo tasks, on local GPUs",
+                         "amp.eval.so101_official:main", landing="the SO-101 launcher"),
         }),
         "practice": Cmd("learn a workspace notebook from RoboDojo practice (docs/practice.md)",
                         bare=True, sub={

@@ -12,6 +12,7 @@ from collections.abc import Sequence
 import mujoco
 import numpy as np
 
+from amp.benchmarks.so101 import EPISODE_LENGTH_S, EPISODES, LIFT_CUBE, LIFT_M, TASKS
 from amp.contracts.embodiment import EmbodimentSpec, RobotDescription
 from amp.robots.capgym.adapter import CameraImage, Frame
 from amp.robots.so101 import embodiment as E
@@ -19,20 +20,8 @@ from amp.robots.so101 import gripper as G
 from amp.robots.so101 import model as M
 from amp.robots.so101 import scene as S
 
-LIFT_CUBE = "lift_cube"
-LIFT_M = 0.05
-EPISODE_LENGTH_S = 60.0
-EPISODES = 50
 SETTLE_S = 0.5
 CUBE_X, CUBE_Y = (0.17, 0.27), (-0.08, 0.08)
-TASKS = {
-    LIFT_CUBE: {
-        "name": LIFT_CUBE,
-        "instruction": "Pick up the red cube and lift it at least 5 cm above the table.",
-        "attributes": [E.TASK_SET],
-        "episode_length_s": EPISODE_LENGTH_S,
-    },
-}
 OPENCV_FROM_MUJOCO = np.diag([1.0, -1.0, -1.0, 1.0])
 Mesh = tuple[np.ndarray, np.ndarray]
 

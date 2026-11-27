@@ -7,6 +7,7 @@ them; PROVISIONAL ones are best guesses to settle once the simulator adapter run
 
 from __future__ import annotations
 
+from amp.benchmarks import so101 as B
 from amp.contracts.embodiment import (
     ActionSegment,
     ArmSpec,
@@ -22,8 +23,7 @@ from amp.robots.so101 import frames as F
 from amp.robots.so101 import gripper as G
 from amp.robots.so101 import model as M
 
-NAME = "so101_mujoco"
-TASK_SET = "so101"
+NAME, TASK_SET = B.EMBODIMENT, B.TASK_SET
 ARM, HAND = "arm", "hand"
 ROOT, FLANGE_LINK = M.ROOT, M.FLANGE
 JOINTS = M.ARM_JOINTS
@@ -41,7 +41,7 @@ Q_HOME = (0.0, -0.35, 0.63, 1.29, 0.0)
 # and the elbow falls 0.39 rad behind. So plans move at up to 1 rad/s.
 QD_MAX = (1.0,) * 5
 
-CONTROL_DT = 0.05
+CONTROL_DT = B.CONTROL_DT
 
 # MEASURED through the adapter, which ramps each target across the control step: one step after a
 # 0.05 rad target change a joint has covered 101-104 % of it, so the lag is close to none. (The

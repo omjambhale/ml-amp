@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from . import capgym, robodojo
+from . import capgym, robodojo, so101
 from .base import MOBILE_BASE_EMBODIMENTS, Benchmark, CorpusError, Unit, UnknownCorpus
 
 __all__ = ["MOBILE_BASE_EMBODIMENTS", "Benchmark", "CorpusError", "Unit", "UnknownCorpus",
@@ -14,7 +14,7 @@ __all__ = ["MOBILE_BASE_EMBODIMENTS", "Benchmark", "CorpusError", "Unit", "Unkno
            "gateway_load_timeouts", "get", "is_capgym", "listed_names", "listing", "load_timeout_s",
            "load_timeouts", "process_per_task", "resolve", "row_wait_s", "row_waits", "task_set_of"]
 
-_MODULES = {m.BENCHMARK.name: m for m in (capgym, robodojo)}
+_MODULES = {m.BENCHMARK.name: m for m in (capgym, robodojo, so101)}
 
 
 def get(name: str) -> Benchmark:
