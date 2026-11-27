@@ -24,8 +24,8 @@ def test_riser_clears_the_objects():
     bx, by = P.BOWL_XY
     assert bx - bowl_r > x1 or by + bowl_r < y0, "the bowl stands clear of the riser"
     nx, ny = P.BANANA_XY
-    assert nx - 0.055 > x1 or ny - banana_half_len > y1 or ny - 0.055 > y1, \
-        "the banana's box stands clear of the riser"
+    dx, dy = max(x0 - nx, 0, nx - x1), max(y0 - ny, 0, ny - y1)
+    assert (dx * dx + dy * dy) ** 0.5 > banana_half_len, "the banana stands clear of the riser"
 
 
 def test_numbers_match_the_mujoco_backend():
