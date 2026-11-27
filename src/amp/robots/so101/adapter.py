@@ -21,7 +21,7 @@ from amp.benchmarks.so101 import (
     CUBE_IN_BOWL,
     EPISODE_LENGTH_S,
     EPISODES,
-    LIFT_CUBE,
+    LIFT_CUBE,  # noqa: F401  (the smoke script and the tests import it from here)
     LIFT_HOLD_S,
     LIFT_M,
     TASKS,
