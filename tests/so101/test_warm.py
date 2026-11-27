@@ -53,7 +53,8 @@ def test_pack_rows_falls_back_on_huge_ranges():
 
 def test_so101_is_warmed(fresh):
     assert fresh.warmable and not fresh.whole_body
-    t = warm_async(fresh)
+    assert warm_async(fresh) is None, "only when the backend asks for it"
+    t = warm_async(fresh, chain_arms=True)
     assert t is not None
     t.join(timeout=60)
     assert not t.is_alive()

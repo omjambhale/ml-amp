@@ -37,10 +37,11 @@ def runtime(declared) -> Embodiment | None:
     return emb
 
 
-def warm_async(emb: Embodiment | None, log=None) -> threading.Thread | None:
-    """Start building a runtime's chain-arm and whole_body sphere covers (about 17 s for R1Pro)
-    off the request path, so the agent's first call finds them; None when there are none."""
-    if emb is None or not emb.warmable:
+def warm_async(emb: Embodiment | None, log=None, chain_arms: bool = False) -> threading.Thread | None:
+    """Start building a whole_body runtime's sphere covers (about 17 s for R1Pro) off the request
+    path, so the agent's first call finds them; None for any other robot, unless its backend
+    asked (the WARM_COVERS hello feature) for its chain arms' covers to be built ahead too."""
+    if emb is None or not (emb.whole_body or (chain_arms and emb.warmable)):
         return None
 
     def run():

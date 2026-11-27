@@ -20,7 +20,7 @@ from amp.link.robot import (
     hello_embodiment,
     parse_robot,
 )
-from amp.link.wire import GRADE, jsonable
+from amp.link.wire import GRADE, WARM_COVERS, jsonable
 from amp.robot_server import embodiment as rt
 from amp.robot_server.config import OWNER_WINDOW_S, POLL_TIMEOUT_S, SAVE_WINDOW_S
 from amp.robot_server.episode import EVICTED, LOST, wire_job
@@ -276,7 +276,7 @@ class LinkEndpoint:
             reply = {"ok": True, "protocol": LINK_PROTOCOL_VERSION}
             self._last_reply = reply
             srv.cond.notify_all()
-        rt.warm_async(runtime, srv.log)
+        rt.warm_async(runtime, srv.log, WARM_COVERS in self.features)
         if took_over is not None:
             srv.log("warn", f"sim client {client} {short(cid)} took over from {took_over}")
         if closed is not None:
@@ -323,7 +323,7 @@ class LinkEndpoint:
         if error is not None:
             srv.log("warn", reply["error"])
         else:
-            rt.warm_async(runtime, srv.log)
+            rt.warm_async(runtime, srv.log, WARM_COVERS in self.features)
             srv.log("info", f"robot description {sha[:12]}: {len(description.links)} links, "
                     f"{len(description.joints)} joints, {len(meshes)} meshes")
         return reply

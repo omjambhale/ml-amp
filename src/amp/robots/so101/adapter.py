@@ -27,6 +27,7 @@ from amp.benchmarks.so101 import (
     TASKS,
 )
 from amp.contracts.embodiment import EmbodimentSpec, RobotDescription
+from amp.link.wire import WARM_COVERS
 from amp.robots.capgym.adapter import CameraImage, Frame
 from amp.robots.so101 import embodiment as E
 from amp.robots.so101 import gripper as G
@@ -138,7 +139,8 @@ def _quat_wxyz(R: np.ndarray) -> np.ndarray:
 class So101Adapter:
     """A SimAdapter over the SO-101 table scene."""
 
-    features: tuple[str, ...] = ()
+    # Ask the robot server to build the arm's sphere covers before the first episode needs them.
+    features: tuple[str, ...] = (WARM_COVERS,)
 
     def __init__(self, *, task_set: str = E.TASK_SET, seed: int | None = None,
                  render: bool = True):

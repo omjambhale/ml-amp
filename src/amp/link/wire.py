@@ -19,6 +19,9 @@ MAGIC = b"TLF1"
 CONTENT_TYPE = LINK_CONTENT_TYPE
 PROTOCOL_VERSION = LINK_PROTOCOL_VERSION
 GRADE = "grade"
+# A backend with chain arms asks the robot server to build their sphere covers ahead of the first
+# episode (a whole_body robot's are always built ahead).
+WARM_COVERS = "warm_covers"
 
 _PREFIX = struct.Struct("<4sI")
 
