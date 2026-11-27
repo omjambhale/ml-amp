@@ -23,6 +23,10 @@ from amp.robots.robolab.records import ingest_results, result_artifacts
 PYTHON_ENV = "AMP_SO101_PYTHON"
 ROOT_ENV = "AMP_MENAGERIE_ROOT"
 MODEL_FILE = ("robotstudio_so101", "so101.xml")
+# The MuJoCo Menagerie commit the model is pinned at (the Makefile's MENAGERIE_COMMIT).
+MENAGERIE_COMMIT = "eea4c7431b63da8278b0ff31638e0b0e941cec0e"
+# What the simulator's interpreter must import (docs/so101.md, section 1).
+VENV_MODULES = ("mujoco", "numpy", "scipy", "PIL", "cv2", "yaml")
 SETUP = "docs/so101.md"
 NEEDS = ("mujoco", "numpy", "scipy", "PIL", "cv2", "yaml")
 

@@ -3,7 +3,8 @@
 # Copyright (C) 2026 Apple Inc. All Rights Reserved.
 #
 """amp doctor: check GPUs, glibc, bwrap, the sandbox, RoboLab and the model for amp eval robolab,
-and with --robodojo, RoboDojo for amp eval robodojo."""
+with --robodojo, RoboDojo for amp eval robodojo, and with --so101, the SO-101 for amp eval
+so101."""
 
 from __future__ import annotations
 
@@ -317,6 +318,44 @@ def check_robodojo(root: Path, python: str | None, xpl_python: str | None,
     return out
 
 
+def check_so101(root: Path, python: str | None, run: Callable = subprocess.run,
+                which: Callable[[str], str | None] = shutil.which) -> list[Check]:
+    """The SO-101's robot model, the simulator's venv and ffmpeg (docs/so101.md, section 1)."""
+    from amp.eval.provenance import git_head
+    from amp.robots.so101.backend import MENAGERIE_COMMIT, MODEL_FILE, PYTHON_ENV, VENV_MODULES
+
+    if not root.joinpath(*MODEL_FILE).is_file():
+        out = [Check("so101 model", "fail", f"no {'/'.join(MODEL_FILE)} under {root}",
+                     ["make menagerie, or point $AMP_MENAGERIE_ROOT at a checkout"])]
+    else:
+        head = git_head(root)
+        off = head != MENAGERIE_COMMIT
+        out = [Check("so101 model", "warn" if off else "ok",
+                     f"{root}: at {head or 'no git checkout'}"
+                     + (f", not the pinned {MENAGERIE_COMMIT}" if off else " (the pin)"),
+                     ["make menagerie"] if off else [])]
+    if not python:
+        out.append(Check("so101 venv", "fail", f"no simulator python: set ${PYTHON_ENV} or pass "
+                         "--so101-python", ["make the venv as docs/so101.md, section 1, shows"]))
+    else:
+        ok, detail = _imports(python, VENV_MODULES, None, run, ("mujoco",))
+        out.append(Check("so101 venv", "ok" if ok else "fail",
+                         f"{python}: {detail}" if ok else f"{python}: missing {detail}",
+                         [] if ok else ["install the packages in docs/so101.md, section 1"]))
+    ffmpeg = which("ffmpeg")
+    try:
+        enc = run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True,
+                  timeout=30, check=False).stdout if ffmpeg else ""
+    except (OSError, subprocess.TimeoutExpired):
+        enc = ""
+    h264 = "libx264" in enc
+    out.append(Check("ffmpeg", "ok" if h264 else "warn",
+                     ffmpeg if h264 else "no ffmpeg with libx264 on PATH: the SO-101's episode "
+                     "videos are then written as MPEG-4, not H.264",
+                     [] if h264 else ["sudo apt install ffmpeg"]))
+    return out
+
+
 def check_model(model: str) -> Check:
     try:
         from amp.agents.models import get_model
@@ -371,6 +410,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--robodojo-root", default=None)
     ap.add_argument("--robodojo-python", default=None)
     ap.add_argument("--xpl-python", default=None)
+    ap.add_argument("--so101", action="store_true",
+                    help="also check the SO-101, for amp eval so101 (docs/so101.md)")
+    ap.add_argument("--menagerie-root", default=None)
+    ap.add_argument("--so101-python", default=None)
     ap.add_argument("--model", default="opus-5.5")
     ap.add_argument("--kernel-python", default=sys.executable)
     ap.add_argument("--skip", action="append", default=[],
@@ -396,6 +439,12 @@ def main(argv: list[str] | None = None) -> int:
         root = Path(a.robodojo_root).expanduser() if a.robodojo_root else default_root()
         checks += check_robodojo(root, a.robodojo_python or os.environ.get(PYTHON_ENV),
                                  a.xpl_python or os.environ.get(XPL_PYTHON_ENV))
+    if a.so101:
+        from amp.robots.so101.backend import PYTHON_ENV as SO101_PYTHON_ENV
+        from amp.robots.so101.backend import default_root as so101_root
+
+        root = Path(a.menagerie_root).expanduser() if a.menagerie_root else so101_root()
+        checks += check_so101(root, a.so101_python or os.environ.get(SO101_PYTHON_ENV))
     if "model" not in a.skip:
         checks.append(check_model(a.model))
         if "model-call" not in a.skip and checks[-1].status == "ok":

@@ -310,3 +310,31 @@ def test_agent_sdk_puts_the_cube_in_the_bowl_through_the_robot_server(stack):
     assert rows[-1]["task_name"] == B.CUBE_IN_BOWL and rows[-1]["success"] is True
     assert len(list(results.rglob(f"{B.CUBE_IN_BOWL}/video_0.mp4"))) == 1
     print(f"\nin the bowl through the robot server in {rows[-1]['episode_step']} control steps")
+
+
+def test_doctor_checks_the_so101(tmp_path):
+    """amp doctor --so101: the model, the simulator's venv and ffmpeg, each with its fix."""
+    import re
+    import shutil
+
+    from amp import doctor
+    from amp.robots.so101 import model as M
+    from amp.robots.so101.backend import MENAGERIE_COMMIT
+
+    pin = re.search(r"^MENAGERIE_COMMIT := (\w+)$", (SRC_DIR.parent / "Makefile").read_text(), re.M)
+    assert pin and pin.group(1) == MENAGERIE_COMMIT, "one pin, in the Makefile and the backend"
+
+    missing = doctor.check_so101(tmp_path, None, which=lambda _: None)
+    assert [(c.name, c.status) for c in missing] == [
+        ("so101 model", "fail"), ("so101 venv", "fail"), ("ffmpeg", "warn")]
+    assert all(c.fix for c in missing)
+
+    root = M.default_root()
+    if not root.joinpath("robotstudio_so101", "so101.xml").is_file():
+        pytest.skip(f"no SO-101 model under {root}")
+    found = {c.name: c for c in doctor.check_so101(root, sys.executable)}
+    assert found["so101 model"].status in ("ok", "warn")
+    assert found["so101 venv"].status == "ok" and "mujoco" in found["so101 venv"].detail
+    assert found["ffmpeg"].status == ("ok" if shutil.which("ffmpeg") else "warn")
+    bad = {c.name: c for c in doctor.check_so101(root, str(tmp_path / "no-python"))}
+    assert bad["so101 venv"].status == "fail"
