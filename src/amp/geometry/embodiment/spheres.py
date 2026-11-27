@@ -52,10 +52,24 @@ def surface_points(verts: np.ndarray, faces: np.ndarray, step: float) -> np.ndar
     return np.vstack(out)
 
 
+def _pack_rows(key: np.ndarray) -> np.ndarray:
+    """(n,3) int cells as one int64 each, in the same order as np.unique(key, axis=0) sorts rows.
+    That axis=0 sort compares raw bytes and holds the GIL for seconds (16 s for SO-101's cover,
+    freezing the robot server); a 1-D sort of the packed keys is over 10x faster."""
+    if not len(key):
+        return np.zeros(0, np.int64)
+    lo = key.min(axis=0)
+    ext = key.max(axis=0) - lo + 1
+    if float(ext[0]) * float(ext[1]) * float(ext[2]) >= 2.0 ** 62:
+        return np.unique(key, axis=0, return_inverse=True)[1].ravel()
+    k = key - lo
+    return (k[:, 0] * ext[1] + k[:, 1]) * ext[2] + k[:, 2]
+
+
 def cover_points(P: np.ndarray, cell: float, margin: float) -> np.ndarray:
     """(n,4) spheres, one per occupied grid cell, each holding its cell's points plus margin."""
     key = np.floor(P / cell).astype(np.int64)
-    _, inv = np.unique(key, axis=0, return_inverse=True)
+    _, inv = np.unique(_pack_rows(key), return_inverse=True)
     inv = inv.ravel()
     m = inv.max() + 1
     cnt = np.bincount(inv, minlength=m).astype(np.float64)

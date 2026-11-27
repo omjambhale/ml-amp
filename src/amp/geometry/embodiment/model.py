@@ -366,12 +366,22 @@ class Embodiment:
                     and self.description is not None and self.blobs is not None
                     and all(isinstance(a, ChainArm) for a in self.arms.values()))
 
+    @property
+    def warmable(self) -> bool:
+        """Whether warm() has covers to build: a whole_body robot, or chain arms with meshes."""
+        return self.whole_body or (self.description is not None and self.blobs is not None
+                                   and any(isinstance(a, ChainArm) for a in self.arms.values()))
+
     def warm(self) -> None:
-        """Build a whole_body robot's arm and body covers and body peers ahead of first use."""
-        if not self.whole_body:
+        """Build chain arms' covers, and a whole_body robot's body covers and body peers, ahead
+        of first use (the first perception pass needs the arm covers)."""
+        if not self.warmable:
             return
         for a in self.spec.arms:
-            self.spheres(a.name)
+            if isinstance(self.arms[a.name], ChainArm):
+                self.spheres(a.name)
+        if not self.whole_body:
+            return
         self.body_spheres()
         for a in self.spec.arms:
             self.body_peer(a.name)
