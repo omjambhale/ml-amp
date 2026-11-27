@@ -10,3 +10,4 @@ dist/
 /external/robodojo/
 /external/mujoco_menagerie/
 MUJOCO_LOG.TXT
+runs/
