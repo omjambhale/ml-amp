@@ -538,6 +538,9 @@ class CapgymWorker:
                 self.loaded = None
             raise
         self.write_state(task_dir, k)
+        save_video = getattr(self.adapter, "save_video", None)
+        if callable(save_video):  # an adapter that records its own episode video (SO-101)
+            save_video(os.path.join(task_dir, f"video_{k}.mp4"))
         prov = self.episode_provenance()
         if res.get("env_errors"):
             prov["env_errors"] = res["env_errors"]

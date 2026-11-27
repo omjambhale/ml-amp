@@ -238,4 +238,12 @@ def test_agent_sdk_picks_the_cube_through_the_robot_server(stack):
                           for x in f.read_text().splitlines()], procs, logs)
     assert rows[-1]["task_name"] == B.LIFT_CUBE and rows[-1]["success"] is True
     assert rows[-1]["capx"]["embodiment"] == B.EMBODIMENT
+    videos = list(results.rglob(f"{B.LIFT_CUBE}/video_0.mp4"))
+    assert len(videos) == 1, videos
+    import cv2
+
+    cap = cv2.VideoCapture(str(videos[0]))
+    frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    cap.release()
+    assert frames == rows[-1]["episode_step"] + 1  # the reset scene, then one per control step
     print(f"\nlifted through the robot server in {rows[-1]['episode_step']} control steps")

@@ -7,6 +7,9 @@ the end-effector pose and both cameras with depth.
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
 from collections.abc import Sequence
 
 import mujoco
@@ -31,6 +34,8 @@ SETTLE_S = 0.5
 CUBE_X, CUBE_Y = (0.17, 0.27), (-0.08, 0.08)
 OPENCV_FROM_MUJOCO = np.diag([1.0, -1.0, -1.0, 1.0])
 Mesh = tuple[np.ndarray, np.ndarray]
+VIDEO_SCALE = 1         # each camera at full size, side by side: 1280 x 480
+VIDEO_FOURCC = "mp4v"   # MPEG-4 Part 2: the one mp4 codec opencv-python-headless can write
 
 
 def _pose(mat, pos) -> np.ndarray:
@@ -77,6 +82,10 @@ class So101Adapter:
         self._cube = self.m.body(S.CUBE).id
         self._cube_qadr = int(self.m.joint(S.CUBE).qposadr[0])
         self._renderer = None
+        self._video_renderer = None
+        self._video = None
+        self._video_tmp: str | None = None
+        self.video_frames = 0
         self.task: str | None = None
         self.episode: int | None = None
         self.steps = 0
@@ -124,6 +133,7 @@ class So101Adapter:
             mujoco.mj_step(m, d)
         self._cube_z0 = float(d.xpos[self._cube][2])
         self.episode, self.steps, self._raised_steps = episode, 0, 0
+        self._start_video()
 
     def horizon(self) -> int | None:
         return max(0, int(round(EPISODE_LENGTH_S / E.CONTROL_DT)) - self.steps)
@@ -186,6 +196,7 @@ class So101Adapter:
         self._target = new
         self.steps += 1
         self._raised_steps = self._raised_steps + 1 if self.cube_height() >= LIFT_M else 0
+        self._video_frame()
 
     def cube_height(self) -> float:
         """How far (m) the cube's centre is above where it rested at reset."""
@@ -208,14 +219,72 @@ class So101Adapter:
                 "mujoco_gl": os.environ.get("MUJOCO_GL"),
                 "description_sha256": self.spec.arms[0].kinematics.description_sha256}
 
-    def close(self) -> None:
-        r, self._renderer = self._renderer, None
-        self.task = self.episode = None
-        if r is not None:
+    def _start_video(self) -> None:
+        """A fresh episode video in a temp file, its first frame the reset scene."""
+        self._drop_video()
+        if not self._render:
+            return
+        import cv2
+
+        cam = self.spec.cameras[0]
+        w, h = cam.width // VIDEO_SCALE, cam.height // VIDEO_SCALE
+        fd, self._video_tmp = tempfile.mkstemp(prefix="so101_", suffix=".mp4")
+        os.close(fd)
+        self._video = cv2.VideoWriter(self._video_tmp, cv2.VideoWriter_fourcc(*VIDEO_FOURCC),
+                                      1.0 / E.CONTROL_DT, (w * len(self.spec.cameras), h))
+        if not self._video.isOpened():
+            self._drop_video()
+            return
+        if self._video_renderer is None:
+            self._video_renderer = mujoco.Renderer(self.m, height=h, width=w)
+        self._video_frame()
+
+    def _video_frame(self) -> None:
+        """One frame: every camera's RGB, side by side in spec order (front, then wrist)."""
+        if self._video is None:
+            return
+        r = self._video_renderer
+        tiles = []
+        for c in self.spec.cameras:
+            r.update_scene(self.d, camera=c.name)
+            tiles.append(r.render())
+        self._video.write(np.ascontiguousarray(np.hstack(tiles)[:, :, ::-1]))  # RGB -> BGR
+        self.video_frames += 1
+
+    def save_video(self, path: str) -> bool:
+        """Close this episode's video and move it to path; False when there is none."""
+        v, self._video = self._video, None
+        if v is None or self._video_tmp is None:
+            return False
+        v.release()
+        shutil.move(self._video_tmp, path)
+        os.chmod(path, 0o644)  # mkstemp made it owner-only, unlike the other result files
+        self._video_tmp = None
+        return True
+
+    def _drop_video(self) -> None:
+        v, self._video = self._video, None
+        if v is not None:
+            v.release()
+        if self._video_tmp is not None:
             try:
-                r.close()
-            except Exception:  # noqa: BLE001
+                os.remove(self._video_tmp)
+            except OSError:
                 pass
+            self._video_tmp = None
+        self.video_frames = 0
+
+    def close(self) -> None:
+        self._drop_video()
+        r, self._renderer = self._renderer, None
+        vr, self._video_renderer = self._video_renderer, None
+        self.task = self.episode = None
+        for x in (r, vr):
+            if x is not None:
+                try:
+                    x.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 def make_adapter(*, task_set: str, cameras: str, seed: int | None) -> So101Adapter:

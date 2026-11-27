@@ -3,7 +3,8 @@
     python -m amp.robots.so101.smoke [--out DIR]
 
 Resets the scene, holds the home pose for 200 control steps, renders both cameras, and packs the
-frame the way AMP's link client does. With --out it also saves the camera images as PNG.
+frame the way AMP's link client does. With --out it also saves the camera images as PNG and the
+episode video (both cameras side by side, one frame per control step) as video_0.mp4.
 """
 
 from __future__ import annotations
@@ -38,10 +39,14 @@ def run(out: Path | None = None, render: bool = True) -> dict:
             frame, episode=0, step=a.steps, control_dt=a.control_dt(), max_steps=a.horizon(),
             instruction=a.tasks()[0]["instruction"], task=LIFT_CUBE,
             cameras=rig("", a.spec), dof=a.spec.dof, spec=a.spec)
+        frames = a.video_frames
+        video = None
         if out is not None:
             from PIL import Image
 
             out.mkdir(parents=True, exist_ok=True)
+            if a.save_video(str(out / "video_0.mp4")):
+                video = str(out / "video_0.mp4")
             for name, cam in frame.cameras.items():
                 Image.fromarray(cam.rgb).save(out / f"{name}_rgb.png")
                 near = np.clip(cam.depth, 0.0, 1.2) / 1.2
@@ -57,6 +62,8 @@ def run(out: Path | None = None, render: bool = True) -> dict:
             "physics_ms_per_control_step": 1e3 * step_s,
             "observe_ms": 1e3 * observe_s,
             "rendered": render,
+            "video_frames": frames,
+            "video": video,
         }
     finally:
         a.close()
@@ -64,7 +71,7 @@ def run(out: Path | None = None, render: bool = True) -> dict:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m amp.robots.so101.smoke", description=__doc__)
-    p.add_argument("--out", type=Path, default=None, help="save camera PNGs here")
+    p.add_argument("--out", type=Path, default=None, help="save camera PNGs and video_0.mp4 here")
     p.add_argument("--no-render", action="store_true", help="skip the camera renders")
     args = p.parse_args(argv)
     for k, v in run(args.out, render=not args.no_render).items():
