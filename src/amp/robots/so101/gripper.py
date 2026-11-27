@@ -41,9 +41,10 @@ TABLE_GAP_M = (0.00173, 0.00875, 0.01611, 0.02334, 0.03051, 0.03751, 0.04403,
 # DERIVED from the measurements: the reading of the empty closed jaw, 1 - GAP_CLOSED_M / STROKE_M.
 CLOSED_EMPTY = 0.9845
 
-# PROVISIONAL, to tune in build step 9. AMP plans for parallel pads; past about 45 degrees the
-# moving finger is tilted too far to hold a flat-sided object, so wider grasps are not offered.
-MAX_WIDTH_M = 0.067
+# MEASURED limit (build step 4, frames.py): the fixed pad is 20 mm from the TCP and never moves, so
+# an object centred on the TCP fits between the pads only if it is at most 40 mm wide. The jaw
+# itself opens further (67 mm at 45 degrees, STROKE_M fully open).
+MAX_WIDTH_M = 0.040
 # PROVISIONAL: a reading below this, on a closed jaw, means something is held. Copied from the
 # margin Apple's robosuite Panda uses (0.985 empty, 0.95 held).
 HELD_BELOW = 0.9495
