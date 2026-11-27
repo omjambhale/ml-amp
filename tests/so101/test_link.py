@@ -77,8 +77,12 @@ def test_benchmark_is_registered():
     assert benchmarks.for_task_set(B.TASK_SET).name == "so101"
     units = benchmarks.expand(B.CORPUS, 3)
     assert [(u.task, u.episode, u.task_set) for u in units] == [
-        (B.LIFT_CUBE, k, B.TASK_SET) for k in range(3)]
-    assert benchmarks.corpus_meta(B.CORPUS, 3)["units"] == 3
+        (t, k, B.TASK_SET) for t in (B.LIFT_CUBE, B.CUBE_IN_BOWL) for k in range(3)]
+    assert benchmarks.corpus_meta(B.CORPUS, 3)["units"] == 6
+    only = benchmarks.expand(B.CORPUS, 3, (B.LIFT_CUBE,))
+    assert [(u.task, u.episode) for u in only] == [(B.LIFT_CUBE, k) for k in range(3)]
+    meta = benchmarks.corpus_meta(B.CORPUS, 3, (B.LIFT_CUBE,))
+    assert meta["units"] == 3 and meta["success"] == B.SUCCESS[B.LIFT_CUBE]
     with pytest.raises(benchmarks.CorpusError):
         benchmarks.expand(B.CORPUS, B.EPISODES + 1)
     with pytest.raises(benchmarks.CorpusError):
@@ -247,3 +251,62 @@ def test_agent_sdk_picks_the_cube_through_the_robot_server(stack):
     cap.release()
     assert frames == rows[-1]["episode_step"] + 1  # the reset scene, then one per control step
     print(f"\nlifted through the robot server in {rows[-1]['episode_step']} control steps")
+
+
+def test_agent_sdk_puts_the_cube_in_the_bowl_through_the_robot_server(stack):
+    """cube_in_bowl as an agent meets it: both objects found by colour in the point cloud."""
+    url, results, procs, logs = stack
+    assert _post(url, "/api/tasks/select", {"task": B.CUBE_IN_BOWL, "episode": 0})["ok"]
+    state = _wait("the episode", lambda: (get_state(url) or {}).get("mode") == "awaiting_plan"
+                  and get_state(url), procs, logs)
+    assert state["instruction"] == B.TASKS[B.CUBE_IN_BOWL]["instruction"], \
+        "the agent reads the instruction as written: nothing in it is redacted"
+    ep = Episode(worker_url=url)
+    cloud = ep.cloud()
+    xyz, rgb = np.asarray(cloud.xyz), np.asarray(cloud.rgb).astype(float)
+    red = (rgb[:, 0] > 140) & (rgb[:, 1] < 90) & (rgb[:, 2] < 90)
+    blue = (rgb[:, 2] > 120) & (rgb[:, 0] < 90) & (rgb[:, 2] > rgb[:, 1] + 40)
+    assert red.sum() > 100 and blue.sum() > 300, "the cube shows up red and the bowl blue"
+    P, Q = xyz[red], xyz[blue]
+    cx, cy = 0.5 * (P[:, 0].min() + P[:, 0].max()), 0.5 * (P[:, 1].min() + P[:, 1].max())
+    zc = P[:, 2].max() - S.CUBE_HALF_M
+    bx, by = 0.5 * (Q[:, 0].min() + Q[:, 0].max()), 0.5 * (Q[:, 1].min() + Q[:, 1].max())
+    rim = float(np.percentile(Q[:, 2], 99))
+    assert rim == pytest.approx(-0.08 + S.BOWL_HEIGHT_M, abs=0.006), "depth gives the rim height"
+    assert np.ptp(Q[:, 0]) == pytest.approx(2 * S.BOWL_RIM_R, abs=0.015), "and the bowl's width"
+
+    def reach(x, y, z, yaws):
+        for a in yaws:
+            if ep.ik([x, y, z, *top_down_quat(a)])["reachable"]:
+                return a
+        raise AssertionError(f"the server's IK reaches no straight-down pose at {x, y, z}")
+
+    yaw = square_yaw(P[P[:, 2] > P[:, 2].max() - 0.004, :2])
+    up = zc + 0.07  # the held cube's underside is then above the rim
+    grasp = next(a for a in (yaw, yaw + math.pi / 2, 0.0, math.pi / 2)
+                 if ep.ik([cx, cy, up, *top_down_quat(a)])["reachable"]
+                 and ep.ik([cx, cy, zc, *top_down_quat(a)])["reachable"])
+    ep.move_to([cx, cy, up, *top_down_quat(grasp)], 6.0)
+    ep.move_to([cx, cy, zc, *top_down_quat(grasp)], 3.0)
+    ep.gripper(True, 1.5)
+    assert 0.020 < ep.observe()["robot"]["gripper_gap_m"] < 0.035, "the jaw stopped on the cube"
+    ep.move_to([cx, cy, up, *top_down_quat(grasp)], 4.0)
+    spins = [k * math.pi / 6 for k in range(12)]
+    over = reach(bx, by, up, spins)
+    ep.move_to([bx, by, up, *top_down_quat(over)], 6.0)
+    ep.move_to([bx, by, rim + 0.015, *top_down_quat(over)], 3.0)
+    ep.gripper(False, 1.5)
+    try:
+        ep.move_to([bx, by, rim + 0.08, *top_down_quat(over)], 4.0)
+        ep.hold(2.0)  # success needs the cube left alone in the bowl for one second
+    except Exception as e:  # noqa: BLE001
+        assert "over" in str(e), e  # the episode ends, on success, during the retreat or the hold
+
+    done = _wait("the result", lambda: (get_state(url) or {}).get("result"), procs, logs)
+    assert done["success"] is True and done["score"] == 1.0
+    rows = _wait("the saved record",
+                 lambda: [json.loads(x) for f in results.rglob("episode_results.jsonl")
+                          for x in f.read_text().splitlines()], procs, logs)
+    assert rows[-1]["task_name"] == B.CUBE_IN_BOWL and rows[-1]["success"] is True
+    assert len(list(results.rglob(f"{B.CUBE_IN_BOWL}/video_0.mp4"))) == 1
+    print(f"\nin the bowl through the robot server in {rows[-1]['episode_step']} control steps")

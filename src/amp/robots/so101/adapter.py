@@ -16,6 +16,8 @@ import mujoco
 import numpy as np
 
 from amp.benchmarks.so101 import (
+    BOWL_HOLD_S,
+    CUBE_IN_BOWL,
     EPISODE_LENGTH_S,
     EPISODES,
     LIFT_CUBE,
@@ -32,7 +34,15 @@ from amp.robots.so101 import scene as S
 
 SETTLE_S = 0.5
 CUBE_X, CUBE_Y = (0.17, 0.27), (-0.08, 0.08)
-OPENCV_FROM_MUJOCO = np.diag([1.0, -1.0, -1.0, 1.0])
+# cube_in_bowl: both centres are drawn this far from the base (straight-down grasps reach
+# 0.11-0.33 m) and this far to either side, and at least BOWL_GAP_M apart (rim 55 mm, the cube's
+# corner 21 mm, and room for the open jaw).
+BOWL_REACH_M, BOWL_SIDE_M, BOWL_GAP_M = (0.16, 0.29), 0.13, 0.11
+# cube_in_bowl counts the gripper as open below this reading (0 open .. 1 closed) and as clear
+# when it touches no cube and its tip is this far from the cube's centre.
+OPEN_BELOW, CLEAR_M = 0.5, 0.05
+TCP_SITE = "gripperframe"
+OPENCV_FROM_MUJOCO =np.diag([1.0, -1.0, -1.0, 1.0])
 Mesh = tuple[np.ndarray, np.ndarray]
 VIDEO_SCALE = 1         # each camera at full size, side by side: 1280 x 480
 VIDEO_FOURCC = "mp4v"   # MPEG-4 Part 2: the one mp4 codec opencv-python-headless can write
@@ -60,8 +70,12 @@ class So101Adapter:
         if task_set != E.TASK_SET:
             raise ValueError(f"the SO-101 adapter serves {E.TASK_SET}, not {task_set!r}")
         self.task_set, self.seed, self._render = task_set, 0 if seed is None else int(seed), render
+        # One compiled scene without the bowl (lift_cube's, as it always was) and, once a task
+        # needs it, one with. The robot in both is the same.
         self.m = S.build()
         self.d = mujoco.MjData(self.m)
+        self._scenes = {False: (self.m, self.d)}
+        self._bowl_scene = False
         self.substeps = int(round(E.CONTROL_DT / self.m.opt.timestep))
         if abs(self.substeps * self.m.opt.timestep - E.CONTROL_DT) > 1e-9:
             raise ValueError(f"control_dt {E.CONTROL_DT} is not a whole number of "
@@ -71,16 +85,7 @@ class So101Adapter:
         self.spec = E.so101(M.description_sha256(desc, meshes))
         arm = self.spec.arms[0]
         self._q_min, self._q_max = np.array(arm.q_min), np.array(arm.q_max)
-        self._qadr = np.array([int(self.m.joint(j).qposadr[0]) for j in arm.joints])
-        self._jaw = int(self.m.joint(G.FINGER_JOINT).qposadr[0])
-        self._act = np.array([mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_ACTUATOR, j)
-                              for j in (*arm.joints, G.FINGER_JOINT)])
-        if np.any(self._act < 0):
-            raise ValueError("the model lacks a position motor for a declared joint")
-        self._root = self.m.body(M.ROOT).id
-        self._ee = self.m.body(self.spec.end_effectors[0].ee_link).id
-        self._cube = self.m.body(S.CUBE).id
-        self._cube_qadr = int(self.m.joint(S.CUBE).qposadr[0])
+        self._index()
         self._renderer = None
         self._video_renderer = None
         self._video = None
@@ -93,6 +98,37 @@ class So101Adapter:
         self._cube_z0 = 0.0
         self.hold_steps = max(1, int(round(LIFT_HOLD_S / E.CONTROL_DT)))
         self._raised_steps = 0
+
+    def _index(self) -> None:
+        """Where the current scene keeps the joints, motors and bodies this adapter reads."""
+        m, arm = self.m, self.spec.arms[0]
+        self._qadr = np.array([int(m.joint(j).qposadr[0]) for j in arm.joints])
+        self._jaw = int(m.joint(G.FINGER_JOINT).qposadr[0])
+        self._act = np.array([mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, j)
+                              for j in (*arm.joints, G.FINGER_JOINT)])
+        if np.any(self._act < 0):
+            raise ValueError("the model lacks a position motor for a declared joint")
+        self._root = m.body(M.ROOT).id
+        self._ee = m.body(self.spec.end_effectors[0].ee_link).id
+        self._cube = m.body(S.CUBE).id
+        self._cube_qadr = int(m.joint(S.CUBE).qposadr[0])
+        self._tcp = m.site(TCP_SITE).id
+        self._bowl = m.body(S.BOWL).id if self._bowl_scene else -1
+        self._bowl_qadr = int(m.joint(S.BOWL).qposadr[0]) if self._bowl_scene else -1
+
+    def _use(self, bowl: bool) -> None:
+        """Switch to the scene with or without the bowl; each is compiled once."""
+        if bowl == self._bowl_scene:
+            return
+        if bowl not in self._scenes:
+            m = S.build(bowl=bowl)
+            self._scenes[bowl] = (m, mujoco.MjData(m))
+        self._drop_video()
+        self._close_renderers()  # a renderer belongs to one compiled scene
+        self.m, self.d = self._scenes[bowl]
+        self._bowl_scene = bowl
+        self._index()
+        self.episode = None
 
     def embodiment(self) -> EmbodimentSpec:
         return self.spec
@@ -109,7 +145,28 @@ class So101Adapter:
     def load(self, task: str) -> None:
         if task not in TASKS:
             raise ValueError(f"no so101 task {task!r}; known: {', '.join(TASKS)}")
+        self._use(task == CUBE_IN_BOWL)
         self.task = task
+        hold_s = BOWL_HOLD_S if task == CUBE_IN_BOWL else LIFT_HOLD_S
+        self.hold_steps = max(1, int(round(hold_s / E.CONTROL_DT)))
+
+    def _place_bowl_task(self, rng) -> None:
+        """Seeded cube and bowl poses for cube_in_bowl, both where a straight-down grasp reaches."""
+        def spot():
+            while True:
+                x, y = rng.uniform(0.13, BOWL_REACH_M[1]), rng.uniform(-BOWL_SIDE_M, BOWL_SIDE_M)
+                if BOWL_REACH_M[0] <= np.hypot(x, y) <= BOWL_REACH_M[1]:
+                    return np.array([x, y])
+
+        while True:
+            cube, bowl = spot(), spot()
+            if np.linalg.norm(cube - bowl) >= BOWL_GAP_M:
+                break
+        yaw = rng.uniform(-np.pi / 4, np.pi / 4)
+        q = self.d.qpos
+        q[self._cube_qadr:self._cube_qadr + 7] = [
+            *cube, E.TABLE_Z_M + S.CUBE_HALF_M, np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
+        q[self._bowl_qadr:self._bowl_qadr + 7] = [*bowl, E.TABLE_Z_M, 1.0, 0.0, 0.0, 0.0]
 
     def reset(self, episode: int) -> None:
         if self.task is None:
@@ -123,10 +180,13 @@ class So101Adapter:
         mujoco.mj_resetData(m, d)
         d.qpos[self._qadr] = E.Q_HOME
         d.qpos[self._jaw] = G.ANGLE_OPEN
-        yaw = rng.uniform(-np.pi / 4, np.pi / 4)
-        d.qpos[self._cube_qadr:self._cube_qadr + 7] = [
-            rng.uniform(*CUBE_X), rng.uniform(*CUBE_Y), E.TABLE_Z_M + S.CUBE_HALF_M,
-            np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
+        if self.task == CUBE_IN_BOWL:
+            self._place_bowl_task(rng)
+        else:
+            yaw = rng.uniform(-np.pi / 4, np.pi / 4)
+            d.qpos[self._cube_qadr:self._cube_qadr + 7] = [
+                rng.uniform(*CUBE_X), rng.uniform(*CUBE_Y), E.TABLE_Z_M + S.CUBE_HALF_M,
+                np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
         self._target = np.array([*E.Q_HOME, G.ANGLE_OPEN])
         d.ctrl[self._act] = self._target
         for _ in range(int(round(SETTLE_S / m.opt.timestep))):
@@ -195,20 +255,48 @@ class So101Adapter:
             mujoco.mj_step(self.m, self.d)
         self._target = new
         self.steps += 1
-        self._raised_steps = self._raised_steps + 1 if self.cube_height() >= LIFT_M else 0
+        good = self.in_bowl() if self.task == CUBE_IN_BOWL else self.cube_height() >= LIFT_M
+        self._raised_steps = self._raised_steps + 1 if good else 0
         self._video_frame()
+
+    def bowl_checks(self) -> dict[str, bool]:
+        """The four conditions of cube_in_bowl, by name, as they stand now."""
+        m, d = self.m, self.d
+        R = d.xmat[self._bowl].reshape(3, 3)
+        p = R.T @ (d.xpos[self._cube] - d.xpos[self._bowl])  # the cube in the bowl's own frame
+        robot = int(m.body_rootid[self._ee])
+        touching = False
+        for c in d.contact[:d.ncon]:
+            b1, b2 = int(m.geom_bodyid[c.geom1]), int(m.geom_bodyid[c.geom2])
+            if (b1 == self._cube and m.body_rootid[b2] == robot) or \
+                    (b2 == self._cube and m.body_rootid[b1] == robot):
+                touching = True
+                break
+        away = float(np.linalg.norm(d.site_xpos[self._tcp] - d.xpos[self._cube]))
+        return {
+            "inside": bool(np.hypot(p[0], p[1]) < S.BOWL_BASE_R and 0.0 < p[2] < S.BOWL_HEIGHT_M),
+            "upright": bool(R[2, 2] > 0.95),
+            "open": float(G.reading_of_angle(float(d.qpos[self._jaw]))) < OPEN_BELOW,
+            "clear": not touching and away >= CLEAR_M,
+        }
+
+    def in_bowl(self) -> bool:
+        """The cube lies inside the upright bowl and the open gripper is off it and away."""
+        return all(self.bowl_checks().values())
 
     def cube_height(self) -> float:
         """How far (m) the cube's centre is above where it rested at reset."""
         return float(self.d.xpos[self._cube][2]) - self._cube_z0
 
     def raised_s(self) -> float:
-        """How long (simulated s) the cube has now been at least LIFT_M up, without a break."""
+        """How long (simulated s) the task's condition has now held, without a break: the cube at
+        least LIFT_M up (lift_cube) or in the bowl with the gripper clear (cube_in_bowl)."""
         return self._raised_steps * E.CONTROL_DT
 
     def success(self) -> tuple[bool, float]:
-        """The cube has stayed at least LIFT_M above its start for LIFT_HOLD_S, checked after
-        every control step: one that is knocked or thrown upward falls back before that."""
+        """The task's condition has held for its hold time, checked after every control step.
+        lift_cube: the cube at least LIFT_M above its start (one that is knocked or thrown upward
+        falls back first). cube_in_bowl: in_bowl()."""
         ok = self._raised_steps >= self.hold_steps
         return ok, 1.0 if ok else 0.0
 
@@ -276,9 +364,12 @@ class So101Adapter:
 
     def close(self) -> None:
         self._drop_video()
+        self._close_renderers()
+        self.task = self.episode = None
+
+    def _close_renderers(self) -> None:
         r, self._renderer = self._renderer, None
         vr, self._video_renderer = self._video_renderer, None
-        self.task = self.episode = None
         for x in (r, vr):
             if x is not None:
                 try:

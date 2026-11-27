@@ -59,7 +59,8 @@ def test_declares_the_same_robot_as_the_bare_model(sim):
 
 
 def test_catalog(sim):
-    (task,) = sim.tasks()
+    task, bowl = sim.tasks()
+    assert bowl["name"] == B.CUBE_IN_BOWL and bowl["instruction"] != task["instruction"]
     assert task["name"] == LIFT_CUBE and task["instruction"] and task["episode_length_s"] > 0
     assert sim.success_checks() in ("step", "end")
     assert sim.control_dt() == E.CONTROL_DT

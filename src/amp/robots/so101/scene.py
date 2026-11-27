@@ -2,6 +2,7 @@
 
 Nothing is written into external/mujoco_menagerie: the robot file is loaded as it is and the
 table, the riser under the base, a cube and a fixed camera are added through MuJoCo's MjSpec.
+build(bowl=True) also adds a bowl; without it the scene is the one lift_cube has always had.
 The robot's `base` body stays at the world origin, so the world frame is the robot-root frame.
 """
 
@@ -19,7 +20,15 @@ from amp.robots.so101 import model as M
 CUBE = "cube"
 CUBE_HALF_M = 0.015
 CUBE_MASS_KG = 0.03
-TABLE_HALF = (0.45, 0.45, 0.02)
+BOWL = "bowl"
+# CHOSEN: a shallow bowl the 30 mm cube drops into with room to spare. MuJoCo's basic shapes are
+# solid, so the hollow is built from a disc and a ring of slanted plates. The bowl's frame is the
+# centre of its underside.
+BOWL_BASE_R, BOWL_RIM_R, BOWL_HEIGHT_M = 0.035, 0.055, 0.030
+BOWL_THICKNESS_M = 0.004
+BOWL_PLATES = 16
+BOWL_MASS_KG = 0.3
+TABLE_HALF =(0.45, 0.45, 0.02)
 TABLE_CENTRE_X = 0.20
 RISER_HALF = (0.07, 0.06)
 RISER_CENTRE_X = 0.01
@@ -41,8 +50,34 @@ def look_at_quat(pos, target, up=(0.0, 0.0, 1.0)) -> np.ndarray:
     return quat
 
 
-def build(root: Path | None = None):
-    """The compiled MjModel of the table scene."""
+def _add_bowl(world) -> None:
+    bowl = world.add_body(name=BOWL, pos=[0.22, 0.12, E.TABLE_Z_M])
+    bowl.add_freejoint(name=BOWL)
+    rgba, t = [0.15, 0.35, 0.85, 1.0], 0.5 * BOWL_THICKNESS_M
+    bowl.add_geom(name=BOWL, type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[BOWL_BASE_R + t, t, 0.0],
+                  pos=[0.0, 0.0, t], mass=BOWL_MASS_KG / 3, rgba=rgba,
+                  friction=[1.0, 0.005, 0.0001])
+    out, up = BOWL_RIM_R - BOWL_BASE_R, BOWL_HEIGHT_M
+    slant, tilt = math.hypot(out, up), math.atan2(out, up)
+    half_w = (BOWL_RIM_R + t) * math.tan(math.pi / BOWL_PLATES)
+    for i in range(BOWL_PLATES):
+        a = 2.0 * math.pi * i / BOWL_PLATES
+        e_r = np.array([math.cos(a), math.sin(a), 0.0])
+        e_t = np.array([-math.sin(a), math.cos(a), 0.0])
+        along = math.sin(tilt) * e_r + np.array([0.0, 0.0, math.cos(tilt)])
+        normal = np.cross(e_t, along)
+        quat = np.zeros(4)
+        mujoco.mju_mat2Quat(quat, np.stack([normal, e_t, along], axis=1).reshape(-1))
+        # Raised by the plate's lower corner, so the bowl stands on its disc, not on 16 corners.
+        centre = 0.5 * (BOWL_BASE_R + BOWL_RIM_R) * e_r + np.array(
+            [0.0, 0.0, 0.5 * up + t * math.sin(tilt)])
+        bowl.add_geom(name=f"{BOWL}_plate{i}", type=mujoco.mjtGeom.mjGEOM_BOX,
+                      size=[t, half_w, 0.5 * slant], pos=list(centre), quat=quat,
+                      mass=BOWL_MASS_KG * 2 / 3 / BOWL_PLATES, rgba=rgba)
+
+
+def build(root: Path | None = None, bowl: bool = False):
+    """The compiled MjModel of the table scene, with the bowl when asked."""
     spec = mujoco.MjSpec.from_file(str(M.model_path(M.ROBOT_XML, root)))
     spec.modelname = "so101_table"
     spec.visual.global_.offwidth = E.CAMERA_WIDTH
@@ -62,6 +97,8 @@ def build(root: Path | None = None):
     cube.add_geom(name=CUBE, type=box, size=[CUBE_HALF_M] * 3, mass=CUBE_MASS_KG,
                   rgba=[0.85, 0.15, 0.15, 1.0], friction=[1.0, 0.03, 0.003], condim=4,
                   solref=[0.01, 1.0])
+    if bowl:
+        _add_bowl(world)
     world.add_camera(name=E.SCENE_CAMERA, pos=list(FRONT_CAMERA_POS),
                      quat=look_at_quat(FRONT_CAMERA_POS, FRONT_CAMERA_LOOKAT),
                      fovy=FRONT_CAMERA_FOVY)
