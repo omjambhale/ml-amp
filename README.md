@@ -1,4 +1,4 @@
-# SO-101 support (unofficial community fork)
+# SO-101 support 
 
 This fork adds the SO-101, a low-cost 5-joint hobby arm with a jaw gripper, to AMP1, so that
 `amp eval so101` runs AMP1 agents on it in simulation. It is an independent community project and is
